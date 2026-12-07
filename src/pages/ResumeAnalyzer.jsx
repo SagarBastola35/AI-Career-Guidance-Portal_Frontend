@@ -19,8 +19,23 @@ console.log("API_BASE =", API_BASE);
 console.log("VITE_API_URL =", import.meta.env.VITE_API_URL);
 
 const authHeaders = () => {
-  const user = JSON.parse(localStorage.getItem("user") || "null");
-  return user?.token ? { Authorization: `Bearer ${user.token}` } : {};
+  try {
+    const raw = localStorage.getItem("user");
+    if (!raw) {
+      console.warn("authHeaders: no 'user' in localStorage — are you logged in?");
+      return {};
+    }
+    const user = JSON.parse(raw);
+    const token = user?.token || user?.accessToken || user?.jwt;
+    if (!token) {
+      console.warn("authHeaders: user object has no token field:", user);
+      return {};
+    }
+    return { Authorization: `Bearer ${token}` };
+  } catch (e) {
+    console.error("authHeaders: parse failed", e);
+    return {};
+  }
 };
 
 const ResumeAnalyzer = () => {
