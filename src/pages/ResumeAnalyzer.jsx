@@ -13,7 +13,6 @@ const API_BASE = _env
   ? (_env.endsWith("/api") ? _env : `${_env}/api`)
   : "/api";
 
-// Read token from localStorage only — no Redux dependency in this component
 const getToken = () => {
   try {
     const raw = localStorage.getItem("user");
@@ -25,7 +24,6 @@ const getToken = () => {
   }
 };
 
-// ---------- Error Boundary so crashes never produce a blank page ----------
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -43,12 +41,8 @@ class ErrorBoundary extends React.Component {
         <div className="pt-20 pb-12 px-4 min-h-screen">
           <div className="container mx-auto max-w-2xl">
             <div className="bg-red-50 border border-red-300 rounded-xl p-6 text-red-800">
-              <h2 className="text-xl font-bold mb-2">
-                Resume Analyzer failed to load
-              </h2>
-              <p className="text-sm mb-2">
-                {this.state.error?.message || "Unknown error"}
-              </p>
+              <h2 className="text-xl font-bold mb-2">Resume Analyzer failed to load</h2>
+              <p className="text-sm mb-2">{this.state.error?.message || "Unknown error"}</p>
               <button
                 onClick={() => window.location.reload()}
                 className="mt-4 px-4 py-2 bg-red-600 text-white rounded-lg"
@@ -64,7 +58,6 @@ class ErrorBoundary extends React.Component {
   }
 }
 
-// ---------- Inner component ----------
 const ResumeAnalyzerInner = () => {
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
@@ -74,12 +67,22 @@ const ResumeAnalyzerInner = () => {
   const [hasToken, setHasToken] = useState(false);
   const inputRef = useRef(null);
 
-  // Check token on mount (and whenever the tab regains focus)
+  // Refresh token state on mount + focus + tab visibility + storage changes
   useEffect(() => {
-    const update = () => setHasToken(!!getToken());
+    const update = () => {
+      const t = getToken();
+      setHasToken(!!t);
+      console.log("Token check →", t ? `present (${t.length} chars)` : "MISSING");
+    };
     update();
     window.addEventListener("focus", update);
-    return () => window.removeEventListener("focus", update);
+    window.addEventListener("storage", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.removeEventListener("focus", update);
+      window.removeEventListener("storage", update);
+      document.removeEventListener("visibilitychange", update);
+    };
   }, []);
 
   const isAcceptable = (f) => {
@@ -87,7 +90,8 @@ const ResumeAnalyzerInner = () => {
     const name = (f.name || "").toLowerCase();
     const type = (f.type || "").toLowerCase();
     return (
-      name.endsWith(".pdf") || name.endsWith(".txt") ||
+      name.endsWith(".pdf") ||
+      name.endsWith(".txt") ||
       type === "application/pdf" ||
       type === "application/octet-stream" ||
       type === "text/plain"
@@ -99,6 +103,7 @@ const ResumeAnalyzerInner = () => {
     if (uploadedFile && isAcceptable(uploadedFile)) {
       setFile(uploadedFile);
       setAnalysis(null);
+      console.log("File selected:", uploadedFile.name, uploadedFile.size, "bytes");
     } else if (rejectedFiles?.length) {
       toast.error("Only PDF or TXT files are allowed (max 5MB)");
     } else {
@@ -118,24 +123,36 @@ const ResumeAnalyzerInner = () => {
     useFsAccessApi: false,
   });
 
-  const handleUpload = async () => {
+  // The click handler — this is what runs when Analyze is tapped
+  const handleAnalyzeClick = async () => {
+    console.log("=== ANALYZE CLICKED ===");
+    console.log("file:", file?.name, "| uploading:", uploading, "| hasToken:", hasToken);
+
+    // 1. Re-check token at click time (not from stale state)
+    const token = getToken();
+    if (!token) {
+      console.warn("No token at click time — redirecting to login");
+      setHasToken(false);
+      toast.error(
+        "Not logged in. Please log in again.",
+        { duration: 5000 }
+      );
+      // Don't auto-redirect — give user time to read the toast
+      return;
+    }
+    setHasToken(true);
+
+    // 2. Check file
     if (!file) {
       toast.error("Please select a file first");
       return;
     }
-    const token = getToken();
-    if (!token) {
-      toast.error(
-        "No auth token. Please log out and log back in.",
-        { duration: 8000 }
-      );
-      setHasToken(false);
-      return;
-    }
 
+    // 3. Do the upload
     setUploading(true);
     const fullUrl = `${API_BASE}/resume/upload`;
-    console.log("=== UPLOAD ===", fullUrl, "token length:", token.length);
+    console.log("POST →", fullUrl);
+    console.log("Token length:", token.length);
 
     try {
       const formData = new FormData();
@@ -146,13 +163,14 @@ const ResumeAnalyzerInner = () => {
         timeout: 90000,
       });
 
+      console.log("=== SUCCESS ===", response.status);
       setAnalysis(response.data.resume.analysis);
       toast.success("Resume analyzed successfully!");
       fetchResumes();
       setFile(null);
       if (inputRef.current) inputRef.current.value = "";
     } catch (error) {
-      console.error("Upload failed:", error.response?.status, error.response?.data);
+      console.error("=== FAILED ===", error.response?.status, error.response?.data);
       const status = error.response?.status;
       const body = error.response?.data;
       let detail;
@@ -169,11 +187,7 @@ const ResumeAnalyzerInner = () => {
         detail = `${status} — ${bodyMsg}`;
       }
       toast.error(`Upload failed: ${detail}`, { duration: 20000 });
-
-      if (status === 401) {
-        // Token was rejected — flag it
-        setHasToken(false);
-      }
+      if (status === 401) setHasToken(false);
     } finally {
       setUploading(false);
     }
@@ -231,8 +245,8 @@ const ResumeAnalyzerInner = () => {
             Get AI-powered insights to optimize your resume for ATS
           </p>
           {!hasToken && (
-            <div className="mt-4 inline-block bg-red-50 border border-red-300 text-red-700 px-4 py-2 rounded-lg text-sm">
-              ⚠️ Session token missing —{" "}
+            <div className="mt-4 inline-block bg-amber-50 border border-amber-300 text-amber-800 px-4 py-2 rounded-lg text-sm">
+              ⚠️ Not authenticated —{" "}
               <button
                 onClick={() => {
                   localStorage.removeItem("user");
@@ -240,7 +254,7 @@ const ResumeAnalyzerInner = () => {
                 }}
                 className="underline font-semibold"
               >
-                click here to log in again
+                log in again
               </button>
             </div>
           )}
@@ -267,12 +281,8 @@ const ResumeAnalyzerInner = () => {
                 <p>Drop your resume here...</p>
               ) : (
                 <div>
-                  <p className="text-gray-600">
-                    Drag &amp; drop or tap to choose a file
-                  </p>
-                  <p className="text-sm text-gray-400 mt-1">
-                    PDF or TXT (Max 5MB)
-                  </p>
+                  <p className="text-gray-600">Drag &amp; drop or tap to choose a file</p>
+                  <p className="text-sm text-gray-400 mt-1">PDF or TXT (Max 5MB)</p>
                 </div>
               )}
             </div>
@@ -295,6 +305,7 @@ const ResumeAnalyzerInner = () => {
                   if (f && isAcceptable(f)) {
                     setFile(f);
                     setAnalysis(null);
+                    console.log("File selected (mobile input):", f.name);
                   } else if (f) {
                     toast.error("Please upload a PDF or TXT file");
                   }
@@ -311,8 +322,9 @@ const ResumeAnalyzerInner = () => {
                   </span>
                 </div>
                 <button
-                  onClick={handleUpload}
-                  disabled={uploading || !hasToken}
+                  onClick={handleAnalyzeClick}
+                  disabled={uploading}
+                  type="button"
                   className="btn-primary py-2! px-4! text-sm cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {uploading ? "Analyzing..." : "Analyze"}
@@ -320,13 +332,17 @@ const ResumeAnalyzerInner = () => {
               </div>
             )}
 
+            {!file && (
+              <p className="mt-4 text-xs text-gray-500 text-center">
+                Choose a PDF above to enable the Analyze button
+              </p>
+            )}
+
             {analysis && (
               <div className="mt-6">
                 <div className="flex items-center gap-2 mb-3">
                   <TrendingUp className="w-5 h-5 text-green-600" />
-                  <span className="font-semibold">
-                    ATS Score: {analysis.atsScore}%
-                  </span>
+                  <span className="font-semibold">ATS Score: {analysis.atsScore}%</span>
                   <div className="flex-1 bg-gray-200 rounded-full h-2">
                     <div
                       className="bg-linear-to-r from-green-500 to-emerald-500 rounded-full h-2 transition-all"
@@ -430,7 +446,6 @@ const ResumeAnalyzerInner = () => {
   );
 };
 
-// ---------- Wrapper ----------
 const ResumeAnalyzer = () => (
   <ErrorBoundary>
     <ResumeAnalyzerInner />
