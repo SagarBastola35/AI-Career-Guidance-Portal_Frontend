@@ -8,7 +8,10 @@ import {
 import { useDropzone } from "react-dropzone";
 import toast from "react-hot-toast";
 
-const API_BASE = import.meta.env.VITE_API_URL || "/api";
+const _env = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+const API_BASE = _env
+  ? (_env.endsWith("/api") ? _env : `${_env}/api`)
+  : "/api";
 
 // One-time console log so you can see what URL the app is using
 console.log("=== ResumeAnalyzer LOADED ===");
