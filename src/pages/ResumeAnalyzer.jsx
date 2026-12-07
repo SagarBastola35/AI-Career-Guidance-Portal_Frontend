@@ -6,7 +6,6 @@ import {
   TrendingUp, Trash2,
 } from "lucide-react";
 import { useDropzone } from "react-dropzone";
-import { useSelector } from "react-redux";
 import toast from "react-hot-toast";
 
 const _env = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
@@ -14,7 +13,19 @@ const API_BASE = _env
   ? (_env.endsWith("/api") ? _env : `${_env}/api`)
   : "/api";
 
-// ---------- Error Boundary so a crash never produces a white page ----------
+// Read token from localStorage only — no Redux dependency in this component
+const getToken = () => {
+  try {
+    const raw = localStorage.getItem("user");
+    if (!raw) return null;
+    const u = JSON.parse(raw);
+    return u?.token || u?.accessToken || u?.jwt || null;
+  } catch {
+    return null;
+  }
+};
+
+// ---------- Error Boundary so crashes never produce a blank page ----------
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -38,9 +49,6 @@ class ErrorBoundary extends React.Component {
               <p className="text-sm mb-2">
                 {this.state.error?.message || "Unknown error"}
               </p>
-              <pre className="text-xs bg-white rounded p-3 overflow-auto max-h-40">
-                {String(this.state.error?.stack || "").slice(0, 800)}
-              </pre>
               <button
                 onClick={() => window.location.reload()}
                 className="mt-4 px-4 py-2 bg-red-600 text-white rounded-lg"
@@ -58,29 +66,21 @@ class ErrorBoundary extends React.Component {
 
 // ---------- Inner component ----------
 const ResumeAnalyzerInner = () => {
-  // ✅ Optional chaining — if state.auth is missing, this returns null instead of crashing
-  const authUser = useSelector((state) => state?.auth?.user ?? null);
-
-  const getToken = () => {
-    // 1. Try Redux
-    const reduxToken =
-      authUser?.token || authUser?.accessToken || authUser?.jwt;
-    if (reduxToken) return reduxToken;
-    // 2. Fall back to localStorage
-    try {
-      const stored = JSON.parse(localStorage.getItem("user") || "null");
-      return stored?.token || stored?.accessToken || stored?.jwt || null;
-    } catch {
-      return null;
-    }
-  };
-
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [analysis, setAnalysis] = useState(null);
   const [resumes, setResumes] = useState([]);
   const [loadingResumes, setLoadingResumes] = useState(false);
+  const [hasToken, setHasToken] = useState(false);
   const inputRef = useRef(null);
+
+  // Check token on mount (and whenever the tab regains focus)
+  useEffect(() => {
+    const update = () => setHasToken(!!getToken());
+    update();
+    window.addEventListener("focus", update);
+    return () => window.removeEventListener("focus", update);
+  }, []);
 
   const isAcceptable = (f) => {
     if (!f) return false;
@@ -129,6 +129,7 @@ const ResumeAnalyzerInner = () => {
         "No auth token. Please log out and log back in.",
         { duration: 8000 }
       );
+      setHasToken(false);
       return;
     }
 
@@ -168,6 +169,11 @@ const ResumeAnalyzerInner = () => {
         detail = `${status} — ${bodyMsg}`;
       }
       toast.error(`Upload failed: ${detail}`, { duration: 20000 });
+
+      if (status === 401) {
+        // Token was rejected — flag it
+        setHasToken(false);
+      }
     } finally {
       setUploading(false);
     }
@@ -210,8 +216,6 @@ const ResumeAnalyzerInner = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const hasToken = !!getToken();
-
   return (
     <div className="pt-20 pb-12 px-4 min-h-screen">
       <div className="container mx-auto max-w-6xl">
@@ -228,10 +232,16 @@ const ResumeAnalyzerInner = () => {
           </p>
           {!hasToken && (
             <div className="mt-4 inline-block bg-red-50 border border-red-300 text-red-700 px-4 py-2 rounded-lg text-sm">
-              ⚠️ Not authenticated — please{" "}
-              <a href="/login" className="underline font-semibold">
-                log in again
-              </a>
+              ⚠️ Session token missing —{" "}
+              <button
+                onClick={() => {
+                  localStorage.removeItem("user");
+                  window.location.href = "/login";
+                }}
+                className="underline font-semibold"
+              >
+                click here to log in again
+              </button>
             </div>
           )}
         </motion.div>
@@ -420,7 +430,7 @@ const ResumeAnalyzerInner = () => {
   );
 };
 
-// ---------- Wrapper with Error Boundary ----------
+// ---------- Wrapper ----------
 const ResumeAnalyzer = () => (
   <ErrorBoundary>
     <ResumeAnalyzerInner />
