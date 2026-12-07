@@ -1,6 +1,4 @@
-
-import React, { useState, useCallback } from "react";
-import axios from '../utils/axios.js'
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import {
   Upload,
@@ -9,11 +7,11 @@ import {
   XCircle,
   AlertCircle,
   TrendingUp,
-  Download,
   Trash2,
 } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import toast from "react-hot-toast";
+import api from "../services/api"; // ← uses the auth interceptor
 
 const ResumeAnalyzer = () => {
   const [file, setFile] = useState(null);
@@ -21,15 +19,29 @@ const ResumeAnalyzer = () => {
   const [analysis, setAnalysis] = useState(null);
   const [resumes, setResumes] = useState([]);
   const [loadingResumes, setLoadingResumes] = useState(false);
+  const inputRef = useRef(null);
 
-  const onDrop = useCallback((acceptedFiles) => {
+  // Accept by extension OR mime — Android often sends octet-stream for PDFs
+  const isAcceptable = (f) => {
+    if (!f) return false;
+    const name = (f.name || "").toLowerCase();
+    const type = (f.type || "").toLowerCase();
+    return (
+      name.endsWith(".pdf") ||
+      name.endsWith(".txt") ||
+      type === "application/pdf" ||
+      type === "application/octet-stream" ||
+      type === "text/plain"
+    );
+  };
+
+  const onDrop = useCallback((acceptedFiles, rejectedFiles) => {
     const uploadedFile = acceptedFiles[0];
-    if (
-      uploadedFile &&
-      (uploadedFile.type === "application/pdf" ||
-        uploadedFile.type === "text/plain")
-    ) {
+    if (uploadedFile && isAcceptable(uploadedFile)) {
       setFile(uploadedFile);
+      setAnalysis(null);
+    } else if (rejectedFiles?.length) {
+      toast.error("Only PDF or TXT files are allowed");
     } else {
       toast.error("Please upload a PDF or TXT file");
     }
@@ -37,8 +49,18 @@ const ResumeAnalyzer = () => {
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: { "application/pdf": [".pdf"], "text/plain": [".txt"] },
+    // Broad accept: extension list + mime list, so mobile pickers don't filter valid PDFs
+    accept: {
+      "application/pdf": [".pdf"],
+      "application/octet-stream": [".pdf"],
+      "text/plain": [".txt"],
+    },
     maxFiles: 1,
+    maxSize: 5 * 1024 * 1024, // 5 MB
+    // Disable File System Access API — it's flaky on Android
+    useFsAccessApi: false,
+    // Fall back to a plain input on mobile (dropzone's drag area isn't tappable everywhere)
+    noClick: false,
   });
 
   const handleUpload = async () => {
@@ -48,19 +70,26 @@ const ResumeAnalyzer = () => {
     }
 
     setUploading(true);
-    const formData = new FormData();
-    formData.append("resume", file);
-
     try {
-      const response = await axios.post("/api/resume/upload", formData, {
-        headers: { "Content-Type": "multipart/form-data" },
-      });
+      const formData = new FormData();
+      // Some mobile browsers give file.name = "" — pass a fallback filename
+      const safeName = file.name && file.name.length > 0 ? file.name : "resume.pdf";
+      formData.append("resume", file, safeName);
+
+      // ✅ Do NOT set Content-Type — axios/browser must set it
+      // so the multipart boundary is included.
+      const response = await api.post("/resume/upload", formData);
+
       setAnalysis(response.data.resume.analysis);
       toast.success("Resume analyzed successfully!");
       fetchResumes();
     } catch (error) {
       console.error("Upload error:", error);
-      toast.error("Failed to analyze resume. Please try again.");
+      const msg =
+        error.response?.data?.message ||
+        error.response?.data?.error ||
+        "Failed to analyze resume. Please try again.";
+      toast.error(msg);
     } finally {
       setUploading(false);
     }
@@ -69,7 +98,7 @@ const ResumeAnalyzer = () => {
   const fetchResumes = async () => {
     setLoadingResumes(true);
     try {
-      const response = await axios.get("/api/resume");
+      const response = await api.get("/resume");
       setResumes(response.data);
     } catch (error) {
       console.error("Fetch resumes error:", error);
@@ -80,7 +109,7 @@ const ResumeAnalyzer = () => {
 
   const deleteResume = async (id) => {
     try {
-      await axios.delete(`/api/resume/${id}`);
+      await api.delete(`/resume/${id}`);
       toast.success("Resume deleted");
       fetchResumes();
     } catch (error) {
@@ -88,7 +117,7 @@ const ResumeAnalyzer = () => {
     }
   };
 
-  React.useEffect(() => {
+  useEffect(() => {
     fetchResumes();
   }, []);
 
@@ -130,7 +159,9 @@ const ResumeAnalyzer = () => {
                 <p>Drop your resume here...</p>
               ) : (
                 <div>
-                  <p className="text-gray-600">Drag & drop your resume here</p>
+                  <p className="text-gray-600">
+                    Drag &amp; drop or tap to choose a file
+                  </p>
                   <p className="text-sm text-gray-400 mt-1">
                     PDF or TXT (Max 5MB)
                   </p>
@@ -138,16 +169,45 @@ const ResumeAnalyzer = () => {
               )}
             </div>
 
+            {/* Mobile fallback: explicit file button (some mobile browsers
+                don't fire dropzone's click on the dashed area) */}
+            <div className="mt-3 text-center md:hidden">
+              <button
+                type="button"
+                onClick={() => inputRef.current?.click()}
+                className="text-sm text-indigo-600 underline"
+              >
+                Having trouble? Tap here to choose a file
+              </button>
+              <input
+                ref={inputRef}
+                type="file"
+                accept=".pdf,.txt,application/pdf,text/plain"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f && isAcceptable(f)) {
+                    setFile(f);
+                    setAnalysis(null);
+                  } else if (f) {
+                    toast.error("Please upload a PDF or TXT file");
+                  }
+                }}
+              />
+            </div>
+
             {file && (
-              <div className="mt-4 p-3 bg-indigo-50 rounded-xl flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <FileText className="w-5 h-5 text-indigo-600" />
-                  <span className="text-sm font-medium">{file.name}</span>
+              <div className="mt-4 p-3 bg-indigo-50 rounded-xl flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileText className="w-5 h-5 text-indigo-600 shrink-0" />
+                  <span className="text-sm font-medium truncate">
+                    {file.name || "resume.pdf"}
+                  </span>
                 </div>
                 <button
                   onClick={handleUpload}
                   disabled={uploading}
-                  className="btn-primary py-2! px-4! text-sm cursor-pointer"
+                  className="btn-primary py-2! px-4! text-sm cursor-pointer shrink-0"
                 >
                   {uploading ? "Analyzing..." : "Analyze"}
                 </button>
