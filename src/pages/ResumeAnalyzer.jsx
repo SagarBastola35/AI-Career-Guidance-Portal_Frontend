@@ -14,28 +14,65 @@ const API_BASE = _env
   ? (_env.endsWith("/api") ? _env : `${_env}/api`)
   : "/api";
 
-const ResumeAnalyzer = () => {
-  // ✅ Source of truth — Redux is what ProtectedRoute uses, so if the
-  // page renders, this is populated. localStorage can be wiped by a
-  // prior 401 cascade; Redux in-memory state cannot.
-  const authUser = useSelector((state) => state.auth.user);
+// ---------- Error Boundary so a crash never produces a white page ----------
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+  componentDidCatch(error, info) {
+    console.error("ResumeAnalyzer crashed:", error, info);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="pt-20 pb-12 px-4 min-h-screen">
+          <div className="container mx-auto max-w-2xl">
+            <div className="bg-red-50 border border-red-300 rounded-xl p-6 text-red-800">
+              <h2 className="text-xl font-bold mb-2">
+                Resume Analyzer failed to load
+              </h2>
+              <p className="text-sm mb-2">
+                {this.state.error?.message || "Unknown error"}
+              </p>
+              <pre className="text-xs bg-white rounded p-3 overflow-auto max-h-40">
+                {String(this.state.error?.stack || "").slice(0, 800)}
+              </pre>
+              <button
+                onClick={() => window.location.reload()}
+                className="mt-4 px-4 py-2 bg-red-600 text-white rounded-lg"
+              >
+                Reload page
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+// ---------- Inner component ----------
+const ResumeAnalyzerInner = () => {
+  // ✅ Optional chaining — if state.auth is missing, this returns null instead of crashing
+  const authUser = useSelector((state) => state?.auth?.user ?? null);
 
   const getToken = () => {
-    if (authUser?.token) return authUser.token;
-    if (authUser?.accessToken) return authUser.accessToken;
-    if (authUser?.jwt) return authUser.jwt;
-    // Fallback to localStorage only if Redux is empty
+    // 1. Try Redux
+    const reduxToken =
+      authUser?.token || authUser?.accessToken || authUser?.jwt;
+    if (reduxToken) return reduxToken;
+    // 2. Fall back to localStorage
     try {
       const stored = JSON.parse(localStorage.getItem("user") || "null");
       return stored?.token || stored?.accessToken || stored?.jwt || null;
     } catch {
       return null;
     }
-  };
-
-  const authHeaders = () => {
-    const token = getToken();
-    return token ? { Authorization: `Bearer ${token}` } : {};
   };
 
   const [file, setFile] = useState(null);
@@ -51,13 +88,14 @@ const ResumeAnalyzer = () => {
     const type = (f.type || "").toLowerCase();
     return (
       name.endsWith(".pdf") || name.endsWith(".txt") ||
-      type === "application/pdf" || type === "application/octet-stream" ||
+      type === "application/pdf" ||
+      type === "application/octet-stream" ||
       type === "text/plain"
     );
   };
 
   const onDrop = useCallback((acceptedFiles, rejectedFiles) => {
-    const uploadedFile = acceptedFiles[0];
+    const uploadedFile = acceptedFiles?.[0];
     if (uploadedFile && isAcceptable(uploadedFile)) {
       setFile(uploadedFile);
       setAnalysis(null);
@@ -85,11 +123,10 @@ const ResumeAnalyzer = () => {
       toast.error("Please select a file first");
       return;
     }
-
     const token = getToken();
     if (!token) {
       toast.error(
-        "No authentication token found. Please log out and log back in.",
+        "No auth token. Please log out and log back in.",
         { duration: 8000 }
       );
       return;
@@ -97,39 +134,31 @@ const ResumeAnalyzer = () => {
 
     setUploading(true);
     const fullUrl = `${API_BASE}/resume/upload`;
-    console.log("=== UPLOAD ATTEMPT ===");
-    console.log("POST →", fullUrl);
-    console.log("Token length:", token.length);
+    console.log("=== UPLOAD ===", fullUrl, "token length:", token.length);
 
     try {
       const formData = new FormData();
-      const safeName =
-        file.name && file.name.length > 0 ? file.name : "resume.pdf";
-      formData.append("resume", file, safeName);
+      formData.append("resume", file, file.name || "resume.pdf");
 
       const response = await axios.post(fullUrl, formData, {
         headers: { Authorization: `Bearer ${token}` },
         timeout: 90000,
       });
 
-      console.log("=== UPLOAD SUCCESS ===", response.status);
       setAnalysis(response.data.resume.analysis);
       toast.success("Resume analyzed successfully!");
       fetchResumes();
       setFile(null);
       if (inputRef.current) inputRef.current.value = "";
     } catch (error) {
-      console.error("=== UPLOAD FAILED ===");
-      console.error("Status:", error.response?.status);
-      console.error("Data:", error.response?.data);
-
+      console.error("Upload failed:", error.response?.status, error.response?.data);
       const status = error.response?.status;
       const body = error.response?.data;
       let detail;
       if (!error.response) {
         detail =
           error.code === "ECONNABORTED"
-            ? "TIMEOUT (Render cold start — wait 60s and retry)"
+            ? "TIMEOUT (Render cold start — retry in 60s)"
             : `NO RESPONSE — ${error.code || error.message}`;
       } else {
         const bodyMsg =
@@ -153,7 +182,7 @@ const ResumeAnalyzer = () => {
         headers: { Authorization: `Bearer ${token}` },
         timeout: 60000,
       });
-      setResumes(response.data);
+      setResumes(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
       console.error("Fetch resumes error:", error.message);
     } finally {
@@ -163,10 +192,7 @@ const ResumeAnalyzer = () => {
 
   const deleteResume = async (id) => {
     const token = getToken();
-    if (!token) {
-      toast.error("Not logged in");
-      return;
-    }
+    if (!token) return;
     try {
       await axios.delete(`${API_BASE}/resume/${id}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -174,7 +200,7 @@ const ResumeAnalyzer = () => {
       });
       toast.success("Resume deleted");
       fetchResumes();
-    } catch (error) {
+    } catch {
       toast.error("Failed to delete");
     }
   };
@@ -184,7 +210,6 @@ const ResumeAnalyzer = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Login status indicator (visible debug badge)
   const hasToken = !!getToken();
 
   return (
@@ -295,7 +320,7 @@ const ResumeAnalyzer = () => {
                   <div className="flex-1 bg-gray-200 rounded-full h-2">
                     <div
                       className="bg-linear-to-r from-green-500 to-emerald-500 rounded-full h-2 transition-all"
-                      style={{ width: `${analysis.atsScore}%` }}
+                      style={{ width: `${analysis.atsScore || 0}%` }}
                     />
                   </div>
                 </div>
@@ -316,9 +341,7 @@ const ResumeAnalyzer = () => {
                     <CheckCircle className="w-4 h-4" /> Strengths
                   </h3>
                   <ul className="list-disc list-inside space-y-1 text-gray-600">
-                    {analysis.strengths?.map((s, i) => (
-                      <li key={i}>{s}</li>
-                    ))}
+                    {(analysis.strengths || []).map((s, i) => <li key={i}>{s}</li>)}
                   </ul>
                 </div>
                 <div>
@@ -326,9 +349,7 @@ const ResumeAnalyzer = () => {
                     <XCircle className="w-4 h-4" /> Areas to Improve
                   </h3>
                   <ul className="list-disc list-inside space-y-1 text-gray-600">
-                    {analysis.weaknesses?.map((w, i) => (
-                      <li key={i}>{w}</li>
-                    ))}
+                    {(analysis.weaknesses || []).map((w, i) => <li key={i}>{w}</li>)}
                   </ul>
                 </div>
                 <div>
@@ -336,21 +357,14 @@ const ResumeAnalyzer = () => {
                     <AlertCircle className="w-4 h-4" /> Suggestions
                   </h3>
                   <ul className="list-disc list-inside space-y-1 text-gray-600">
-                    {analysis.suggestions?.map((s, i) => (
-                      <li key={i}>{s}</li>
-                    ))}
+                    {(analysis.suggestions || []).map((s, i) => <li key={i}>{s}</li>)}
                   </ul>
                 </div>
                 <div>
-                  <h3 className="font-semibold text-indigo-600 mb-2">
-                    Keywords Found
-                  </h3>
+                  <h3 className="font-semibold text-indigo-600 mb-2">Keywords Found</h3>
                   <div className="flex flex-wrap gap-2">
-                    {analysis.keywords?.slice(0, 8).map((k, i) => (
-                      <span
-                        key={i}
-                        className="px-2 py-1 bg-indigo-100 text-indigo-700 rounded-full text-xs"
-                      >
+                    {(analysis.keywords || []).slice(0, 8).map((k, i) => (
+                      <span key={i} className="px-2 py-1 bg-indigo-100 text-indigo-700 rounded-full text-xs">
                         {k}
                       </span>
                     ))}
@@ -376,16 +390,13 @@ const ResumeAnalyzer = () => {
           ) : resumes.length > 0 ? (
             <div className="space-y-3">
               {resumes.map((res) => (
-                <div
-                  key={res._id}
-                  className="flex items-center justify-between p-3 bg-gray-50 rounded-xl"
-                >
+                <div key={res._id} className="flex items-center justify-between p-3 bg-gray-50 rounded-xl">
                   <div className="flex items-center gap-3">
                     <FileText className="w-5 h-5 text-gray-500" />
                     <div>
                       <p className="font-medium">{res.fileName}</p>
                       <p className="text-xs text-gray-500">
-                        ATS Score: {res.analysis?.atsScore}%
+                        ATS Score: {res.analysis?.atsScore ?? "—"}%
                       </p>
                     </div>
                   </div>
@@ -408,5 +419,12 @@ const ResumeAnalyzer = () => {
     </div>
   );
 };
+
+// ---------- Wrapper with Error Boundary ----------
+const ResumeAnalyzer = () => (
+  <ErrorBoundary>
+    <ResumeAnalyzerInner />
+  </ErrorBoundary>
+);
 
 export default ResumeAnalyzer;
