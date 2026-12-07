@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useEffect, useRef } from "react";
+import axios from "axios";
 import { motion } from "framer-motion";
 import {
   Upload,
@@ -11,7 +12,16 @@ import {
 } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import toast from "react-hot-toast";
-import api from "../services/api";
+
+// Base URL — reads VITE_API_URL from Vercel env vars.
+// Local dev falls back to "/api" (Vite proxy handles it).
+const API_BASE = import.meta.env.VITE_API_URL || "/api";
+
+// Helper: attach JWT to requests (mirrors the services/api interceptor)
+const authHeaders = () => {
+  const user = JSON.parse(localStorage.getItem("user") || "null");
+  return user?.token ? { Authorization: `Bearer ${user.token}` } : {};
+};
 
 const ResumeAnalyzer = () => {
   const [file, setFile] = useState(null);
@@ -49,17 +59,15 @@ const ResumeAnalyzer = () => {
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    // Broad accept: extension list + mime list, so mobile pickers
-    // don't filter valid PDFs that mobile browsers report oddly
+    // Broad accept list so mobile pickers don't filter valid PDFs
     accept: {
       "application/pdf": [".pdf"],
       "application/octet-stream": [".pdf"],
       "text/plain": [".txt"],
     },
     maxFiles: 1,
-    maxSize: 5 * 1024 * 1024, // 5 MB
-    useFsAccessApi: false, // flaky on Android
-    noClick: false,
+    maxSize: 5 * 1024 * 1024,
+    useFsAccessApi: false,
   });
 
   const handleUpload = async () => {
@@ -71,21 +79,23 @@ const ResumeAnalyzer = () => {
     setUploading(true);
     try {
       const formData = new FormData();
-      // Some mobile browsers give file.name = "" — pass a fallback filename
+      // Some mobile browsers send file.name = "" — always pass a fallback
       const safeName =
         file.name && file.name.length > 0 ? file.name : "resume.pdf";
       formData.append("resume", file, safeName);
 
-      // ✅ NO Content-Type header — axios sets it with the correct
-      // multipart boundary automatically. Setting it manually breaks
-      // uploads on Android/iOS browsers.
-      const response = await api.post("/resume/upload", formData);
+      // ✅ NO Content-Type header — axios sets it automatically WITH
+      // the multipart boundary. Setting it manually breaks mobile uploads.
+      const response = await axios.post(`${API_BASE}/resume/upload`, formData, {
+        headers: authHeaders(),
+        timeout: 60000,
+      });
 
       setAnalysis(response.data.resume.analysis);
       toast.success("Resume analyzed successfully!");
       fetchResumes();
 
-      // Reset the input so the user can upload another file
+      // Reset the input so the same file can be re-selected
       setFile(null);
       if (inputRef.current) inputRef.current.value = "";
     } catch (error) {
@@ -103,7 +113,10 @@ const ResumeAnalyzer = () => {
   const fetchResumes = async () => {
     setLoadingResumes(true);
     try {
-      const response = await api.get("/resume");
+      const response = await axios.get(`${API_BASE}/resume`, {
+        headers: authHeaders(),
+        timeout: 60000,
+      });
       setResumes(response.data);
     } catch (error) {
       console.error("Fetch resumes error:", error);
@@ -114,7 +127,10 @@ const ResumeAnalyzer = () => {
 
   const deleteResume = async (id) => {
     try {
-      await api.delete(`/resume/${id}`);
+      await axios.delete(`${API_BASE}/resume/${id}`, {
+        headers: authHeaders(),
+        timeout: 60000,
+      });
       toast.success("Resume deleted");
       fetchResumes();
     } catch (error) {
@@ -124,6 +140,7 @@ const ResumeAnalyzer = () => {
 
   useEffect(() => {
     fetchResumes();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
@@ -150,6 +167,7 @@ const ResumeAnalyzer = () => {
             className="glass-card p-6"
           >
             <h2 className="text-xl font-semibold mb-4">Upload Resume</h2>
+
             <div
               {...getRootProps()}
               className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-all ${
@@ -174,8 +192,8 @@ const ResumeAnalyzer = () => {
               )}
             </div>
 
-            {/* Mobile fallback: explicit file button for Android browsers
-                that don't fire dropzone's click on the dashed area */}
+            {/* Mobile fallback — some Android browsers don't fire
+                dropzone's click on the dashed area */}
             <div className="mt-3 text-center md:hidden">
               <button
                 type="button"
