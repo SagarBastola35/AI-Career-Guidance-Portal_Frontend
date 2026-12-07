@@ -6,6 +6,7 @@ import {
   TrendingUp, Trash2,
 } from "lucide-react";
 import { useDropzone } from "react-dropzone";
+import { useSelector } from "react-redux";
 import toast from "react-hot-toast";
 
 const _env = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
@@ -13,32 +14,30 @@ const API_BASE = _env
   ? (_env.endsWith("/api") ? _env : `${_env}/api`)
   : "/api";
 
-// One-time console log so you can see what URL the app is using
-console.log("=== ResumeAnalyzer LOADED ===");
-console.log("API_BASE =", API_BASE);
-console.log("VITE_API_URL =", import.meta.env.VITE_API_URL);
-
-const authHeaders = () => {
-  try {
-    const raw = localStorage.getItem("user");
-    if (!raw) {
-      console.warn("authHeaders: no 'user' in localStorage — are you logged in?");
-      return {};
-    }
-    const user = JSON.parse(raw);
-    const token = user?.token || user?.accessToken || user?.jwt;
-    if (!token) {
-      console.warn("authHeaders: user object has no token field:", user);
-      return {};
-    }
-    return { Authorization: `Bearer ${token}` };
-  } catch (e) {
-    console.error("authHeaders: parse failed", e);
-    return {};
-  }
-};
-
 const ResumeAnalyzer = () => {
+  // ✅ Source of truth — Redux is what ProtectedRoute uses, so if the
+  // page renders, this is populated. localStorage can be wiped by a
+  // prior 401 cascade; Redux in-memory state cannot.
+  const authUser = useSelector((state) => state.auth.user);
+
+  const getToken = () => {
+    if (authUser?.token) return authUser.token;
+    if (authUser?.accessToken) return authUser.accessToken;
+    if (authUser?.jwt) return authUser.jwt;
+    // Fallback to localStorage only if Redux is empty
+    try {
+      const stored = JSON.parse(localStorage.getItem("user") || "null");
+      return stored?.token || stored?.accessToken || stored?.jwt || null;
+    } catch {
+      return null;
+    }
+  };
+
+  const authHeaders = () => {
+    const token = getToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  };
+
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [analysis, setAnalysis] = useState(null);
@@ -87,23 +86,33 @@ const ResumeAnalyzer = () => {
       return;
     }
 
+    const token = getToken();
+    if (!token) {
+      toast.error(
+        "No authentication token found. Please log out and log back in.",
+        { duration: 8000 }
+      );
+      return;
+    }
+
     setUploading(true);
     const fullUrl = `${API_BASE}/resume/upload`;
     console.log("=== UPLOAD ATTEMPT ===");
     console.log("POST →", fullUrl);
-    console.log("Token present:", !!authHeaders().Authorization);
+    console.log("Token length:", token.length);
 
     try {
       const formData = new FormData();
-      const safeName = file.name && file.name.length > 0 ? file.name : "resume.pdf";
+      const safeName =
+        file.name && file.name.length > 0 ? file.name : "resume.pdf";
       formData.append("resume", file, safeName);
 
       const response = await axios.post(fullUrl, formData, {
-        headers: authHeaders(),
+        headers: { Authorization: `Bearer ${token}` },
         timeout: 90000,
       });
 
-      console.log("=== UPLOAD SUCCESS ===", response.status, response.data);
+      console.log("=== UPLOAD SUCCESS ===", response.status);
       setAnalysis(response.data.resume.analysis);
       toast.success("Resume analyzed successfully!");
       fetchResumes();
@@ -111,37 +120,24 @@ const ResumeAnalyzer = () => {
       if (inputRef.current) inputRef.current.value = "";
     } catch (error) {
       console.error("=== UPLOAD FAILED ===");
-      console.error("Message:", error.message);
-      console.error("Code:", error.code);
       console.error("Status:", error.response?.status);
-      console.error("Response:", error.response?.data);
-      console.error("URL attempted:", fullUrl);
+      console.error("Data:", error.response?.data);
 
-      // Build the most informative toast possible — no DevTools needed
+      const status = error.response?.status;
+      const body = error.response?.data;
       let detail;
       if (!error.response) {
-        // No response at all — network, CORS, or timeout
-        if (error.code === "ECONNABORTED") {
-          detail = "TIMEOUT (Render cold start? Wait 60s and retry)";
-        } else {
-          detail = `NO RESPONSE — ${error.code || error.message} (CORS blocked or URL wrong: ${fullUrl})`;
-        }
+        detail =
+          error.code === "ECONNABORTED"
+            ? "TIMEOUT (Render cold start — wait 60s and retry)"
+            : `NO RESPONSE — ${error.code || error.message}`;
       } else {
-        const status = error.response.status;
-        const body = error.response.data;
-        let bodyMsg;
-        if (typeof body === "string") {
-          bodyMsg = body.slice(0, 120);
-        } else if (body?.message) {
-          bodyMsg = body.message;
-        } else if (body?.error) {
-          bodyMsg = body.error;
-        } else {
-          bodyMsg = JSON.stringify(body).slice(0, 120);
-        }
+        const bodyMsg =
+          typeof body === "string"
+            ? body.slice(0, 120)
+            : body?.message || body?.error || JSON.stringify(body).slice(0, 120);
         detail = `${status} — ${bodyMsg}`;
       }
-
       toast.error(`Upload failed: ${detail}`, { duration: 20000 });
     } finally {
       setUploading(false);
@@ -149,10 +145,12 @@ const ResumeAnalyzer = () => {
   };
 
   const fetchResumes = async () => {
+    const token = getToken();
+    if (!token) return;
     setLoadingResumes(true);
     try {
       const response = await axios.get(`${API_BASE}/resume`, {
-        headers: authHeaders(),
+        headers: { Authorization: `Bearer ${token}` },
         timeout: 60000,
       });
       setResumes(response.data);
@@ -164,9 +162,14 @@ const ResumeAnalyzer = () => {
   };
 
   const deleteResume = async (id) => {
+    const token = getToken();
+    if (!token) {
+      toast.error("Not logged in");
+      return;
+    }
     try {
       await axios.delete(`${API_BASE}/resume/${id}`, {
-        headers: authHeaders(),
+        headers: { Authorization: `Bearer ${token}` },
         timeout: 60000,
       });
       toast.success("Resume deleted");
@@ -178,25 +181,49 @@ const ResumeAnalyzer = () => {
 
   useEffect(() => {
     fetchResumes();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Login status indicator (visible debug badge)
+  const hasToken = !!getToken();
 
   return (
     <div className="pt-20 pb-12 px-4 min-h-screen">
       <div className="container mx-auto max-w-6xl">
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="text-center mb-8">
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="text-center mb-8"
+        >
           <h1 className="text-3xl md:text-4xl font-bold">
             AI Resume <span className="gradient-text">Analyzer</span>
           </h1>
-          <p className="text-gray-500 mt-2">Get AI-powered insights to optimize your resume for ATS</p>
+          <p className="text-gray-500 mt-2">
+            Get AI-powered insights to optimize your resume for ATS
+          </p>
+          {!hasToken && (
+            <div className="mt-4 inline-block bg-red-50 border border-red-300 text-red-700 px-4 py-2 rounded-lg text-sm">
+              ⚠️ Not authenticated — please{" "}
+              <a href="/login" className="underline font-semibold">
+                log in again
+              </a>
+            </div>
+          )}
         </motion.div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <motion.div initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} className="glass-card p-6">
+          <motion.div
+            initial={{ opacity: 0, x: -20 }}
+            animate={{ opacity: 1, x: 0 }}
+            className="glass-card p-6"
+          >
             <h2 className="text-xl font-semibold mb-4">Upload Resume</h2>
             <div
               {...getRootProps()}
               className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-all ${
-                isDragActive ? "border-indigo-500 bg-indigo-50" : "border-gray-300 hover:border-indigo-400"
+                isDragActive
+                  ? "border-indigo-500 bg-indigo-50"
+                  : "border-gray-300 hover:border-indigo-400"
               }`}
             >
               <input {...getInputProps()} />
@@ -205,14 +232,22 @@ const ResumeAnalyzer = () => {
                 <p>Drop your resume here...</p>
               ) : (
                 <div>
-                  <p className="text-gray-600">Drag &amp; drop or tap to choose a file</p>
-                  <p className="text-sm text-gray-400 mt-1">PDF or TXT (Max 5MB)</p>
+                  <p className="text-gray-600">
+                    Drag &amp; drop or tap to choose a file
+                  </p>
+                  <p className="text-sm text-gray-400 mt-1">
+                    PDF or TXT (Max 5MB)
+                  </p>
                 </div>
               )}
             </div>
 
             <div className="mt-3 text-center md:hidden">
-              <button type="button" onClick={() => inputRef.current?.click()} className="text-sm text-indigo-600 underline">
+              <button
+                type="button"
+                onClick={() => inputRef.current?.click()}
+                className="text-sm text-indigo-600 underline"
+              >
                 Having trouble? Tap here to choose a file
               </button>
               <input
@@ -236,11 +271,13 @@ const ResumeAnalyzer = () => {
               <div className="mt-4 p-3 bg-indigo-50 rounded-xl flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <FileText className="w-5 h-5 text-indigo-600 shrink-0" />
-                  <span className="text-sm font-medium truncate">{file.name || "resume.pdf"}</span>
+                  <span className="text-sm font-medium truncate">
+                    {file.name || "resume.pdf"}
+                  </span>
                 </div>
                 <button
                   onClick={handleUpload}
-                  disabled={uploading}
+                  disabled={uploading || !hasToken}
                   className="btn-primary py-2! px-4! text-sm cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {uploading ? "Analyzing..." : "Analyze"}
@@ -252,7 +289,9 @@ const ResumeAnalyzer = () => {
               <div className="mt-6">
                 <div className="flex items-center gap-2 mb-3">
                   <TrendingUp className="w-5 h-5 text-green-600" />
-                  <span className="font-semibold">ATS Score: {analysis.atsScore}%</span>
+                  <span className="font-semibold">
+                    ATS Score: {analysis.atsScore}%
+                  </span>
                   <div className="flex-1 bg-gray-200 rounded-full h-2">
                     <div
                       className="bg-linear-to-r from-green-500 to-emerald-500 rounded-full h-2 transition-all"
@@ -264,7 +303,11 @@ const ResumeAnalyzer = () => {
             )}
           </motion.div>
 
-          <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="glass-card p-6">
+          <motion.div
+            initial={{ opacity: 0, x: 20 }}
+            animate={{ opacity: 1, x: 0 }}
+            className="glass-card p-6"
+          >
             <h2 className="text-xl font-semibold mb-4">Analysis Results</h2>
             {analysis ? (
               <div className="space-y-4">
@@ -273,7 +316,9 @@ const ResumeAnalyzer = () => {
                     <CheckCircle className="w-4 h-4" /> Strengths
                   </h3>
                   <ul className="list-disc list-inside space-y-1 text-gray-600">
-                    {analysis.strengths?.map((s, i) => <li key={i}>{s}</li>)}
+                    {analysis.strengths?.map((s, i) => (
+                      <li key={i}>{s}</li>
+                    ))}
                   </ul>
                 </div>
                 <div>
@@ -281,7 +326,9 @@ const ResumeAnalyzer = () => {
                     <XCircle className="w-4 h-4" /> Areas to Improve
                   </h3>
                   <ul className="list-disc list-inside space-y-1 text-gray-600">
-                    {analysis.weaknesses?.map((w, i) => <li key={i}>{w}</li>)}
+                    {analysis.weaknesses?.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
                   </ul>
                 </div>
                 <div>
@@ -289,47 +336,72 @@ const ResumeAnalyzer = () => {
                     <AlertCircle className="w-4 h-4" /> Suggestions
                   </h3>
                   <ul className="list-disc list-inside space-y-1 text-gray-600">
-                    {analysis.suggestions?.map((s, i) => <li key={i}>{s}</li>)}
+                    {analysis.suggestions?.map((s, i) => (
+                      <li key={i}>{s}</li>
+                    ))}
                   </ul>
                 </div>
                 <div>
-                  <h3 className="font-semibold text-indigo-600 mb-2">Keywords Found</h3>
+                  <h3 className="font-semibold text-indigo-600 mb-2">
+                    Keywords Found
+                  </h3>
                   <div className="flex flex-wrap gap-2">
                     {analysis.keywords?.slice(0, 8).map((k, i) => (
-                      <span key={i} className="px-2 py-1 bg-indigo-100 text-indigo-700 rounded-full text-xs">{k}</span>
+                      <span
+                        key={i}
+                        className="px-2 py-1 bg-indigo-100 text-indigo-700 rounded-full text-xs"
+                      >
+                        {k}
+                      </span>
                     ))}
                   </div>
                 </div>
               </div>
             ) : (
-              <p className="text-gray-500 text-center py-8">Upload a resume to see AI analysis</p>
+              <p className="text-gray-500 text-center py-8">
+                Upload a resume to see AI analysis
+              </p>
             )}
           </motion.div>
         </div>
 
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="mt-8 glass-card p-6">
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="mt-8 glass-card p-6"
+        >
           <h2 className="text-xl font-semibold mb-4">Previous Analyses</h2>
           {loadingResumes ? (
             <div className="text-center py-4">Loading...</div>
           ) : resumes.length > 0 ? (
             <div className="space-y-3">
               {resumes.map((res) => (
-                <div key={res._id} className="flex items-center justify-between p-3 bg-gray-50 rounded-xl">
+                <div
+                  key={res._id}
+                  className="flex items-center justify-between p-3 bg-gray-50 rounded-xl"
+                >
                   <div className="flex items-center gap-3">
                     <FileText className="w-5 h-5 text-gray-500" />
                     <div>
                       <p className="font-medium">{res.fileName}</p>
-                      <p className="text-xs text-gray-500">ATS Score: {res.analysis?.atsScore}%</p>
+                      <p className="text-xs text-gray-500">
+                        ATS Score: {res.analysis?.atsScore}%
+                      </p>
                     </div>
                   </div>
-                  <button onClick={() => deleteResume(res._id)} className="text-red-500 hover:text-red-700">
+                  <button
+                    onClick={() => deleteResume(res._id)}
+                    className="text-red-500 hover:text-red-700"
+                  >
                     <Trash2 className="w-5 h-5" />
                   </button>
                 </div>
               ))}
             </div>
           ) : (
-            <p className="text-gray-500 text-center py-4">No resumes analyzed yet</p>
+            <p className="text-gray-500 text-center py-4">
+              No resumes analyzed yet
+            </p>
           )}
         </motion.div>
       </div>
