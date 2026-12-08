@@ -137,7 +137,7 @@ function ResumeAnalyzerInner() {
     formData.append("resume", file);
 
     try {
-      const response = await api.post("/resume/upload", formData, {
+      const response = await api.post("/api/resume/upload", formData, {
         headers: { "Content-Type": "multipart/form-data" },
         timeout: 90000,
       });
@@ -171,7 +171,7 @@ function ResumeAnalyzerInner() {
   const fetchResumes = async () => {
     setLoadingResumes(true);
     try {
-      const response = await api.get("/resume", { timeout: 60000 });
+      const response = await api.get("/api/resume", { timeout: 60000 });
       setResumes(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
       console.error("[ResumeAnalyzer] Fetch resumes error:", error.message);
@@ -182,7 +182,7 @@ function ResumeAnalyzerInner() {
 
   const deleteResume = async (id) => {
     try {
-      await api.delete(`/resume/${id}`, { timeout: 60000 });
+      await api.delete(`/api/resume/${id}`, { timeout: 60000 });
       toast.success("Resume deleted");
       fetchResumes();
     } catch {
