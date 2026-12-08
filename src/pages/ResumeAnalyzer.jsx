@@ -1,42 +1,62 @@
 import React, { useState, useCallback, useEffect } from "react";
 import axios from "axios";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   Upload,
   FileText,
   CheckCircle,
   XCircle,
   AlertCircle,
+  TrendingUp,
   Trash2,
-  Sparkles,
-  Award,
-  BarChart3,
-  Clock,
 } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import toast from "react-hot-toast";
 
-/* ---------- Circular ATS Gauge ---------- */
-const AtsGauge = ({ score = 0 }) => {
-  const clamped = Math.max(0, Math.min(100, score));
+/* ---------- Error Boundary — shows the crash instead of blank screen ---------- */
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+  componentDidCatch(error, info) {
+    console.error("ResumeAnalyzer crash:", error, info);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ padding: "80px 20px", fontFamily: "sans-serif", maxWidth: 700, margin: "0 auto" }}>
+          <h2 style={{ color: "#dc2626", marginBottom: 12 }}>Resume Analyzer failed to load</h2>
+          <p style={{ color: "#444", marginBottom: 8 }}>{this.state.error?.message || "Unknown error"}</p>
+          <pre style={{ background: "#f3f4f6", padding: 12, fontSize: 11, overflow: "auto", borderRadius: 6, maxHeight: 300 }}>
+            {String(this.state.error?.stack || "").slice(0, 800)}
+          </pre>
+          <button onClick={() => window.location.reload()} style={{ marginTop: 16, padding: "8px 16px", background: "#4f46e5", color: "#fff", border: 0, borderRadius: 6, cursor: "pointer" }}>
+            Reload page
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+/* ---------- Small ATS gauge — plain SVG, no motion.circle ---------- */
+function AtsGauge({ score = 0 }) {
+  const s = Math.max(0, Math.min(100, Number(score) || 0));
   const r = 42;
   const circ = 2 * Math.PI * r;
-  const dash = (clamped / 100) * circ;
-  const color =
-    clamped >= 80 ? "#10b981" : clamped >= 60 ? "#f59e0b" : "#ef4444";
+  const dash = (s / 100) * circ;
+  const color = s >= 80 ? "#10b981" : s >= 60 ? "#f59e0b" : "#ef4444";
 
   return (
     <div className="relative w-32 h-32 shrink-0">
-      <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
+      <svg viewBox="0 0 100 100" className="w-full h-full" style={{ transform: "rotate(-90deg)" }}>
+        <circle cx="50" cy="50" r={r} stroke="#e5e7eb" strokeWidth="8" fill="none" />
         <circle
-          cx="50"
-          cy="50"
-          r={r}
-          stroke="#e5e7eb"
-          strokeWidth="8"
-          fill="none"
-        />
-        <motion.circle
           cx="50"
           cy="50"
           r={r}
@@ -44,45 +64,30 @@ const AtsGauge = ({ score = 0 }) => {
           strokeWidth="8"
           fill="none"
           strokeLinecap="round"
-          initial={{ strokeDasharray: `0 ${circ}` }}
-          animate={{ strokeDasharray: `${dash} ${circ}` }}
-          transition={{ duration: 1, ease: "easeOut" }}
+          strokeDasharray={`${dash} ${circ}`}
+          style={{ transition: "stroke-dasharray 1s ease-out" }}
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="text-3xl font-bold" style={{ color }}>
-          {clamped}
-        </span>
+        <span className="text-3xl font-bold" style={{ color }}>{s}</span>
         <span className="text-xs text-gray-500 font-medium">ATS Score</span>
       </div>
     </div>
   );
-};
+}
 
-/* ---------- Result Section Card ---------- */
-const Section = ({ icon: Icon, title, items, color }) => {
-  const colorMap = {
-    green: {
-      bg: "bg-green-50",
-      border: "border-green-200",
-      text: "text-green-600",
-    },
-    red: {
-      bg: "bg-red-50",
-      border: "border-red-200",
-      text: "text-red-600",
-    },
-    amber: {
-      bg: "bg-amber-50",
-      border: "border-amber-200",
-      text: "text-amber-600",
-    },
+/* ---------- Result section (green/red/amber) ---------- */
+function ResultSection({ Icon, title, items, palette }) {
+  const palettes = {
+    green: { bg: "bg-green-50", border: "border-green-200", text: "text-green-600" },
+    red: { bg: "bg-red-50", border: "border-red-200", text: "text-red-600" },
+    amber: { bg: "bg-amber-50", border: "border-amber-200", text: "text-amber-600" },
   };
-  const c = colorMap[color];
+  const p = palettes[palette] || palettes.green;
 
   return (
-    <div className={`rounded-xl border ${c.border} ${c.bg} p-4`}>
-      <div className={`flex items-center gap-2 mb-2 ${c.text} font-semibold text-sm`}>
+    <div className={`rounded-xl border ${p.border} ${p.bg} p-4`}>
+      <div className={`flex items-center gap-2 mb-2 ${p.text} font-semibold text-sm`}>
         <Icon className="w-4 h-4" />
         <span>{title}</span>
         <span className="ml-auto text-xs bg-white px-2 py-0.5 rounded-full font-medium">
@@ -93,7 +98,7 @@ const Section = ({ icon: Icon, title, items, color }) => {
         {(items || []).length > 0 ? (
           items.map((s, i) => (
             <li key={i} className="flex items-start gap-2">
-              <span className={`${c.text} mt-0.5`}>•</span>
+              <span className={`${p.text} mt-0.5`}>•</span>
               <span>{s}</span>
             </li>
           ))
@@ -103,9 +108,10 @@ const Section = ({ icon: Icon, title, items, color }) => {
       </ul>
     </div>
   );
-};
+}
 
-const ResumeAnalyzer = () => {
+/* ---------- Inner page ---------- */
+function ResumeAnalyzerInner() {
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [analysis, setAnalysis] = useState(null);
@@ -113,9 +119,9 @@ const ResumeAnalyzer = () => {
   const [loadingResumes, setLoadingResumes] = useState(false);
 
   const onDrop = useCallback((acceptedFiles) => {
-    const uploadedFile = acceptedFiles[0];
-    if (uploadedFile) {
-      setFile(uploadedFile);
+    const f = acceptedFiles?.[0];
+    if (f) {
+      setFile(f);
       setAnalysis(null);
     } else {
       toast.error("Please upload a PDF or TXT file");
@@ -134,7 +140,6 @@ const ResumeAnalyzer = () => {
       toast.error("Please select a file first");
       return;
     }
-
     setUploading(true);
     const formData = new FormData();
     formData.append("resume", file);
@@ -158,7 +163,7 @@ const ResumeAnalyzer = () => {
     setLoadingResumes(true);
     try {
       const response = await axios.get("/api/resume");
-      setResumes(response.data);
+      setResumes(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
       console.error("Fetch resumes error:", error);
     } finally {
@@ -178,19 +183,22 @@ const ResumeAnalyzer = () => {
 
   useEffect(() => {
     fetchResumes();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const ats = Number(analysis?.atsScore) || 0;
 
   return (
     <div className="pt-20 pb-12 px-4 min-h-screen">
       <div className="max-w-6xl mx-auto">
-        {/* ---------- Header ---------- */}
+        {/* Header */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           className="text-center mb-10"
         >
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 shadow-lg shadow-indigo-300/50 mb-4">
-            <Sparkles className="w-7 h-7 text-white" />
+          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 shadow-lg mb-4">
+            <TrendingUp className="w-7 h-7 text-white" />
           </div>
           <h1 className="text-3xl md:text-4xl font-bold">
             AI Resume{" "}
@@ -199,16 +207,15 @@ const ResumeAnalyzer = () => {
             </span>
           </h1>
           <p className="text-gray-500 mt-2 max-w-md mx-auto">
-            Get instant AI-powered feedback to optimize your resume for
-            applicant tracking systems
+            Get instant AI-powered feedback to optimize your resume for applicant tracking systems
           </p>
         </motion.div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* ---------- Upload Card ---------- */}
+          {/* Upload card */}
           <motion.div
-            initial={{ opacity: 0, x: -20 }}
-            animate={{ opacity: 1, x: 0 }}
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
             className="glass-card rounded-2xl p-6"
           >
             <div className="flex items-center gap-2 mb-4">
@@ -218,27 +225,19 @@ const ResumeAnalyzer = () => {
 
             <div
               {...getRootProps()}
-              className={`relative border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-all ${
+              className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-all ${
                 isDragActive
-                  ? "border-indigo-500 bg-indigo-50 scale-[1.02]"
+                  ? "border-indigo-500 bg-indigo-50"
                   : "border-gray-300 hover:border-indigo-400 hover:bg-indigo-50/50"
               }`}
             >
               <input {...getInputProps()} />
-              <motion.div animate={{ y: isDragActive ? -4 : 0 }}>
-                <Upload
-                  className={`w-12 h-12 mx-auto mb-3 ${
-                    isDragActive ? "text-indigo-500" : "text-gray-400"
-                  }`}
-                />
-              </motion.div>
+              <Upload className={`w-12 h-12 mx-auto mb-3 ${isDragActive ? "text-indigo-500" : "text-gray-400"}`} />
               {isDragActive ? (
                 <p className="font-medium text-indigo-600">Drop it here!</p>
               ) : (
                 <>
-                  <p className="text-gray-700 font-medium">
-                    Drag &amp; drop your resume
-                  </p>
+                  <p className="text-gray-700 font-medium">Drag &amp; drop your resume</p>
                   <p className="text-sm text-gray-400 mt-1">
                     or click to browse · PDF or TXT · Max 5MB
                   </p>
@@ -247,46 +246,34 @@ const ResumeAnalyzer = () => {
             </div>
 
             {/* File preview */}
-            <AnimatePresence>
-              {file && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0, marginTop: 0 }}
-                  animate={{ opacity: 1, height: "auto", marginTop: 16 }}
-                  exit={{ opacity: 0, height: 0, marginTop: 0 }}
-                  className="p-3 bg-gradient-to-r from-indigo-50 to-purple-50 border border-indigo-200 rounded-xl flex items-center justify-between gap-3 overflow-hidden"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center shrink-0">
-                      <FileText className="w-5 h-5 text-white" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium truncate">
-                        {file.name}
-                      </p>
-                      <p className="text-xs text-gray-500">
-                        {(file.size / 1024).toFixed(1)} KB
-                      </p>
-                    </div>
+            {file && (
+              <div className="mt-4 p-3 bg-gradient-to-r from-indigo-50 to-purple-50 border border-indigo-200 rounded-xl flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center shrink-0">
+                    <FileText className="w-5 h-5 text-white" />
                   </div>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setFile(null);
-                    }}
-                    className="text-gray-400 hover:text-red-500 p-1 shrink-0"
-                  >
-                    <XCircle className="w-5 h-5" />
-                  </button>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium truncate">{file.name}</p>
+                    <p className="text-xs text-gray-500">{(file.size / 1024).toFixed(1)} KB</p>
+                  </div>
+                </div>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFile(null);
+                  }}
+                  className="text-gray-400 hover:text-red-500 p-1 shrink-0"
+                >
+                  <XCircle className="w-5 h-5" />
+                </button>
+              </div>
+            )}
 
-            {/* Analyze button */}
             {file && (
               <button
                 onClick={handleUpload}
                 disabled={uploading}
-                className="mt-4 w-full bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-2.5 rounded-xl font-medium hover:shadow-lg hover:shadow-indigo-300/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                className="mt-4 w-full bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-2.5 rounded-xl font-medium hover:opacity-90 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 {uploading ? (
                   <>
@@ -294,70 +281,45 @@ const ResumeAnalyzer = () => {
                     Analyzing with AI...
                   </>
                 ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" />
-                    Analyze Resume
-                  </>
+                  <>Analyze Resume</>
                 )}
               </button>
             )}
 
-            {/* Inline score after analysis */}
             {analysis && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                className="mt-6"
-              >
+              <div className="mt-6">
                 <div className="flex items-center justify-between text-sm mb-2">
                   <span className="text-gray-600">Overall ATS Score</span>
-                  <span className="font-bold text-indigo-600">
-                    {analysis.atsScore ?? 0}%
-                  </span>
+                  <span className="font-bold text-indigo-600">{ats}%</span>
                 </div>
                 <div className="h-2 bg-gray-200 rounded-full overflow-hidden">
-                  <motion.div
-                    initial={{ width: 0 }}
-                    animate={{ width: `${analysis.atsScore || 0}%` }}
-                    transition={{ duration: 1 }}
-                    className="h-full bg-gradient-to-r from-indigo-500 to-purple-600 rounded-full"
+                  <div
+                    className="h-full bg-gradient-to-r from-indigo-500 to-purple-600 rounded-full transition-all duration-700"
+                    style={{ width: `${ats}%` }}
                   />
                 </div>
-              </motion.div>
+              </div>
             )}
           </motion.div>
 
-          {/* ---------- Results Card ---------- */}
+          {/* Results card */}
           <motion.div
-            initial={{ opacity: 0, x: 20 }}
-            animate={{ opacity: 1, x: 0 }}
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
             className="glass-card rounded-2xl p-6"
           >
             <div className="flex items-center gap-2 mb-4">
-              <BarChart3 className="w-5 h-5 text-purple-600" />
+              <CheckCircle className="w-5 h-5 text-purple-600" />
               <h2 className="text-lg font-semibold">Analysis Results</h2>
             </div>
 
             {analysis ? (
               <div className="space-y-4">
-                {/* Gauge header */}
-                <div className="flex items-center gap-4 p-4 bg-gradient-to-r from-indigo-50 via-purple-50 to-pink-50 rounded-xl">
-                  <AtsGauge score={analysis.atsScore || 0} />
+                <div className="flex items-center gap-4 p-4 bg-gradient-to-r from-indigo-50 to-purple-50 rounded-xl">
+                  <AtsGauge score={ats} />
                   <div>
-                    <div className="flex items-center gap-1 text-amber-500 mb-1">
-                      {[1, 2, 3, 4, 5].map((i) => (
-                        <Sparkles
-                          key={i}
-                          className={`w-4 h-4 ${
-                            i <= Math.round(analysis.overallRating || 0)
-                              ? "fill-current"
-                              : "opacity-30"
-                          }`}
-                        />
-                      ))}
-                    </div>
                     <p className="text-sm font-medium text-gray-800">
-                      {analysis.overallRating || 0} / 5 rating
+                      Overall rating: {analysis.overallRating || 0} / 5
                     </p>
                     <p className="text-xs text-gray-500 mt-1">
                       Based on ATS best practices
@@ -365,37 +327,19 @@ const ResumeAnalyzer = () => {
                   </div>
                 </div>
 
-                <Section
-                  icon={CheckCircle}
-                  title="Strengths"
-                  items={analysis.strengths}
-                  color="green"
-                />
-                <Section
-                  icon={XCircle}
-                  title="Areas to Improve"
-                  items={analysis.weaknesses}
-                  color="red"
-                />
-                <Section
-                  icon={AlertCircle}
-                  title="AI Suggestions"
-                  items={analysis.suggestions}
-                  color="amber"
-                />
+                <ResultSection Icon={CheckCircle} title="Strengths" items={analysis.strengths} palette="green" />
+                <ResultSection Icon={XCircle} title="Areas to Improve" items={analysis.weaknesses} palette="red" />
+                <ResultSection Icon={AlertCircle} title="AI Suggestions" items={analysis.suggestions} palette="amber" />
 
                 {analysis.keywords?.length > 0 && (
                   <div>
                     <div className="flex items-center gap-2 mb-2 text-indigo-600 font-semibold text-sm">
-                      <Award className="w-4 h-4" />
+                      <FileText className="w-4 h-4" />
                       Detected Keywords
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {analysis.keywords.slice(0, 12).map((k, i) => (
-                        <span
-                          key={i}
-                          className="px-2.5 py-1 bg-gradient-to-r from-indigo-100 to-purple-100 text-indigo-700 rounded-full text-xs font-medium"
-                        >
+                        <span key={i} className="px-2.5 py-1 bg-gradient-to-r from-indigo-100 to-purple-100 text-indigo-700 rounded-full text-xs font-medium">
                           {k}
                         </span>
                       ))}
@@ -417,7 +361,7 @@ const ResumeAnalyzer = () => {
           </motion.div>
         </div>
 
-        {/* ---------- Previous Analyses ---------- */}
+        {/* Previous analyses */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -425,7 +369,7 @@ const ResumeAnalyzer = () => {
         >
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
-              <Clock className="w-5 h-5 text-gray-500" />
+              <FileText className="w-5 h-5 text-gray-500" />
               <h2 className="text-lg font-semibold">Previous Analyses</h2>
             </div>
             {resumes.length > 0 && (
@@ -436,22 +380,12 @@ const ResumeAnalyzer = () => {
           </div>
 
           {loadingResumes ? (
-            <div className="space-y-3">
-              {[1, 2, 3].map((i) => (
-                <div
-                  key={i}
-                  className="h-16 bg-gray-100 rounded-xl animate-pulse"
-                />
-              ))}
-            </div>
+            <p className="text-center py-6 text-gray-500">Loading...</p>
           ) : resumes.length > 0 ? (
             <div className="space-y-3">
-              {resumes.map((res, idx) => (
-                <motion.div
+              {resumes.map((res) => (
+                <div
                   key={res._id}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: idx * 0.05 }}
                   className="group flex items-center justify-between p-3 bg-gray-50 hover:bg-indigo-50 border border-gray-200 hover:border-indigo-200 rounded-xl transition-all"
                 >
                   <div className="flex items-center gap-3">
@@ -459,34 +393,21 @@ const ResumeAnalyzer = () => {
                       <FileText className="w-5 h-5 text-indigo-500" />
                     </div>
                     <div>
-                      <p className="font-medium text-gray-800 text-sm">
-                        {res.fileName}
-                      </p>
+                      <p className="font-medium text-gray-800 text-sm">{res.fileName}</p>
                       <div className="flex items-center gap-2 mt-0.5">
                         <span className="text-xs text-gray-500">
-                          ATS:{" "}
-                          <span className="font-semibold text-indigo-600">
-                            {res.analysis?.atsScore ?? "—"}%
-                          </span>
+                          ATS: <span className="font-semibold text-indigo-600">{res.analysis?.atsScore ?? "—"}%</span>
                         </span>
-                        {res.uploadedAt && (
-                          <span className="text-xs text-gray-400">·</span>
-                        )}
-                        {res.uploadedAt && (
-                          <span className="text-xs text-gray-400">
-                            {new Date(res.uploadedAt).toLocaleDateString()}
-                          </span>
-                        )}
                       </div>
                     </div>
                   </div>
                   <button
                     onClick={() => deleteResume(res._id)}
-                    className="opacity-0 group-hover:opacity-100 p-2 text-red-500 hover:bg-red-50 rounded-lg transition-all"
+                    className="p-2 text-red-500 hover:bg-red-50 rounded-lg transition-all"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
-                </motion.div>
+                </div>
               ))}
             </div>
           ) : (
@@ -501,6 +422,13 @@ const ResumeAnalyzer = () => {
       </div>
     </div>
   );
-};
+}
 
-export default ResumeAnalyzer;
+/* ---------- Export with ErrorBoundary ---------- */
+export default function ResumeAnalyzer() {
+  return (
+    <ErrorBoundary>
+      <ResumeAnalyzerInner />
+    </ErrorBoundary>
+  );
+}
