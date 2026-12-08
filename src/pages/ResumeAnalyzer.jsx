@@ -11,18 +11,7 @@ import {
 } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import toast from "react-hot-toast";
-import api from "../services/api"; // ← same service the working pages use
-
-const hasToken = () => {
-  try {
-    const raw = localStorage.getItem("user");
-    if (!raw) return false;
-    const u = JSON.parse(raw);
-    return !!(u?.token || u?.accessToken || u?.jwt);
-  } catch {
-    return false;
-  }
-};
+import api from "../services/api";
 
 /* ---------- Error Boundary ---------- */
 class ErrorBoundary extends React.Component {
@@ -117,15 +106,6 @@ function ResumeAnalyzerInner() {
   const [analysis, setAnalysis] = useState(null);
   const [resumes, setResumes] = useState([]);
   const [loadingResumes, setLoadingResumes] = useState(false);
-  const [loggedIn, setLoggedIn] = useState(false);
-
-  // Refresh auth state on mount + focus
-  useEffect(() => {
-    const update = () => setLoggedIn(hasToken());
-    update();
-    window.addEventListener("focus", update);
-    return () => window.removeEventListener("focus", update);
-  }, []);
 
   const onDrop = useCallback((acceptedFiles) => {
     const f = acceptedFiles?.[0];
@@ -150,33 +130,13 @@ function ResumeAnalyzerInner() {
       return;
     }
 
-    if (!hasToken()) {
-      toast.error(
-        (t) => (
-          <span>
-            Session expired.{" "}
-            <button
-              onClick={() => {
-                localStorage.removeItem("user");
-                window.location.href = "/login";
-              }}
-              style={{ textDecoration: "underline", fontWeight: "bold", color: "#4f46e5" }}
-            >
-              Log in again
-            </button>
-          </span>
-        ),
-        { duration: 15000 }
-      );
-      return;
-    }
-
+    // ✅ No pre-check. api.js interceptor attaches the token automatically,
+    // exactly the same way it does for login, dashboard, profile, AI chat.
     setUploading(true);
     const formData = new FormData();
     formData.append("resume", file);
 
     try {
-      // api.js interceptor attaches Authorization header automatically
       const response = await api.post("/resume/upload", formData, {
         headers: { "Content-Type": "multipart/form-data" },
         timeout: 90000,
@@ -195,8 +155,6 @@ function ResumeAnalyzerInner() {
           error.code === "ECONNABORTED"
             ? "Timeout — Render cold start. Wait 60s and retry."
             : `Network error: ${error.code || error.message}`;
-      } else if (status === 401) {
-        detail = "Session expired — log out and log back in";
       } else {
         const bodyMsg =
           typeof body === "string"
@@ -211,7 +169,6 @@ function ResumeAnalyzerInner() {
   };
 
   const fetchResumes = async () => {
-    if (!hasToken()) return;
     setLoadingResumes(true);
     try {
       const response = await api.get("/resume", { timeout: 60000 });
@@ -243,7 +200,6 @@ function ResumeAnalyzerInner() {
   return (
     <div className="pt-20 pb-12 px-4 min-h-screen">
       <div className="max-w-6xl mx-auto">
-        {/* Header */}
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="text-center mb-10">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 shadow-lg mb-4">
             <TrendingUp className="w-7 h-7 text-white" />
@@ -257,24 +213,9 @@ function ResumeAnalyzerInner() {
           <p className="text-gray-500 mt-2 max-w-md mx-auto">
             Get instant AI-powered feedback to optimize your resume for applicant tracking systems
           </p>
-          {!loggedIn && (
-            <div className="mt-4 inline-block bg-amber-50 border border-amber-300 text-amber-800 px-4 py-2 rounded-lg text-sm">
-              ⚠️ You are not logged in.{" "}
-              <button
-                onClick={() => {
-                  localStorage.removeItem("user");
-                  window.location.href = "/login";
-                }}
-                className="underline font-semibold"
-              >
-                Log in now
-              </button>
-            </div>
-          )}
         </motion.div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Upload card */}
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="glass-card rounded-2xl p-6">
             <div className="flex items-center gap-2 mb-4">
               <Upload className="w-5 h-5 text-indigo-600" />
@@ -357,7 +298,6 @@ function ResumeAnalyzerInner() {
             )}
           </motion.div>
 
-          {/* Results card */}
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="glass-card rounded-2xl p-6">
             <div className="flex items-center gap-2 mb-4">
               <CheckCircle className="w-5 h-5 text-purple-600" />
@@ -411,7 +351,6 @@ function ResumeAnalyzerInner() {
           </motion.div>
         </div>
 
-        {/* Previous analyses */}
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="mt-8 glass-card rounded-2xl p-6">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
