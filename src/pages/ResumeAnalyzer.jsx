@@ -13,7 +13,18 @@ import {
 import { useDropzone } from "react-dropzone";
 import toast from "react-hot-toast";
 
-/* ---------- Error Boundary — shows the crash instead of blank screen ---------- */
+/* ---------- Defensive API base URL ---------- */
+// Handles all env var shapes:
+//   VITE_API_URL="https://backend.onrender.com"      → https://backend.onrender.com/api
+//   VITE_API_URL="https://backend.onrender.com/api"  → https://backend.onrender.com/api
+//   VITE_API_URL unset                                → /api  (relative; relies on Vite proxy or Vercel rewrite)
+const API_BASE = (() => {
+  const env = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+  if (!env) return "/api";
+  return env.endsWith("/api") ? env : `${env}/api`;
+})();
+
+/* ---------- Error Boundary ---------- */
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -34,7 +45,10 @@ class ErrorBoundary extends React.Component {
           <pre style={{ background: "#f3f4f6", padding: 12, fontSize: 11, overflow: "auto", borderRadius: 6, maxHeight: 300 }}>
             {String(this.state.error?.stack || "").slice(0, 800)}
           </pre>
-          <button onClick={() => window.location.reload()} style={{ marginTop: 16, padding: "8px 16px", background: "#4f46e5", color: "#fff", border: 0, borderRadius: 6, cursor: "pointer" }}>
+          <button
+            onClick={() => window.location.reload()}
+            style={{ marginTop: 16, padding: "8px 16px", background: "#4f46e5", color: "#fff", border: 0, borderRadius: 6, cursor: "pointer" }}
+          >
             Reload page
           </button>
         </div>
@@ -44,25 +58,19 @@ class ErrorBoundary extends React.Component {
   }
 }
 
-/* ---------- Small ATS gauge — plain SVG, no motion.circle ---------- */
+/* ---------- ATS Gauge ---------- */
 function AtsGauge({ score = 0 }) {
   const s = Math.max(0, Math.min(100, Number(score) || 0));
   const r = 42;
   const circ = 2 * Math.PI * r;
   const dash = (s / 100) * circ;
   const color = s >= 80 ? "#10b981" : s >= 60 ? "#f59e0b" : "#ef4444";
-
   return (
     <div className="relative w-32 h-32 shrink-0">
       <svg viewBox="0 0 100 100" className="w-full h-full" style={{ transform: "rotate(-90deg)" }}>
         <circle cx="50" cy="50" r={r} stroke="#e5e7eb" strokeWidth="8" fill="none" />
         <circle
-          cx="50"
-          cy="50"
-          r={r}
-          stroke={color}
-          strokeWidth="8"
-          fill="none"
+          cx="50" cy="50" r={r} stroke={color} strokeWidth="8" fill="none"
           strokeLinecap="round"
           strokeDasharray={`${dash} ${circ}`}
           style={{ transition: "stroke-dasharray 1s ease-out" }}
@@ -76,7 +84,7 @@ function AtsGauge({ score = 0 }) {
   );
 }
 
-/* ---------- Result section (green/red/amber) ---------- */
+/* ---------- Result section ---------- */
 function ResultSection({ Icon, title, items, palette }) {
   const palettes = {
     green: { bg: "bg-green-50", border: "border-green-200", text: "text-green-600" },
@@ -84,7 +92,6 @@ function ResultSection({ Icon, title, items, palette }) {
     amber: { bg: "bg-amber-50", border: "border-amber-200", text: "text-amber-600" },
   };
   const p = palettes[palette] || palettes.green;
-
   return (
     <div className={`rounded-xl border ${p.border} ${p.bg} p-4`}>
       <div className={`flex items-center gap-2 mb-2 ${p.text} font-semibold text-sm`}>
@@ -140,20 +147,57 @@ function ResumeAnalyzerInner() {
       toast.error("Please select a file first");
       return;
     }
+
     setUploading(true);
     const formData = new FormData();
     formData.append("resume", file);
 
+    const uploadUrl = `${API_BASE}/resume/upload`;
+    console.log("[ResumeAnalyzer] POST →", uploadUrl);
+
     try {
-      const response = await axios.post("/api/resume/upload", formData, {
+      const response = await axios.post(uploadUrl, formData, {
         headers: { "Content-Type": "multipart/form-data" },
+        timeout: 90000,
       });
       setAnalysis(response.data.resume.analysis);
       toast.success("Resume analyzed successfully!");
       fetchResumes();
     } catch (error) {
-      console.error("Upload error:", error);
-      toast.error("Failed to analyze resume. Please try again.");
+      // Log every detail to console for debugging
+      console.error("[ResumeAnalyzer] Upload failed:", {
+        url: uploadUrl,
+        status: error.response?.status,
+        statusText: error.response?.statusText,
+        data: error.response?.data,
+        message: error.message,
+        code: error.code,
+      });
+
+      // Show the real reason in the toast
+      let detail;
+      if (!error.response) {
+        if (error.code === "ECONNABORTED") {
+          detail = "Timeout — Render cold start. Wait 60s and retry.";
+        } else {
+          detail = `Network error: ${error.code || error.message}. URL: ${uploadUrl}`;
+        }
+      } else {
+        const status = error.response.status;
+        const body = error.response.data;
+        let bodyMsg;
+        if (typeof body === "string") {
+          // HTML error (404 page) — take first line
+          bodyMsg = body.replace(/<[^>]*>/g, " ").trim().slice(0, 120);
+        } else {
+          bodyMsg = body?.message || body?.error || JSON.stringify(body).slice(0, 120);
+        }
+        detail = `${status} — ${bodyMsg}`;
+        if (status === 404) {
+          detail += ` (URL: ${uploadUrl})`;
+        }
+      }
+      toast.error(`Upload failed: ${detail}`, { duration: 20000 });
     } finally {
       setUploading(false);
     }
@@ -162,10 +206,10 @@ function ResumeAnalyzerInner() {
   const fetchResumes = async () => {
     setLoadingResumes(true);
     try {
-      const response = await axios.get("/api/resume");
+      const response = await axios.get(`${API_BASE}/resume`, { timeout: 60000 });
       setResumes(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
-      console.error("Fetch resumes error:", error);
+      console.error("[ResumeAnalyzer] Fetch resumes error:", error.message);
     } finally {
       setLoadingResumes(false);
     }
@@ -173,7 +217,7 @@ function ResumeAnalyzerInner() {
 
   const deleteResume = async (id) => {
     try {
-      await axios.delete(`/api/resume/${id}`);
+      await axios.delete(`${API_BASE}/resume/${id}`, { timeout: 60000 });
       toast.success("Resume deleted");
       fetchResumes();
     } catch {
@@ -232,7 +276,11 @@ function ResumeAnalyzerInner() {
               }`}
             >
               <input {...getInputProps()} />
-              <Upload className={`w-12 h-12 mx-auto mb-3 ${isDragActive ? "text-indigo-500" : "text-gray-400"}`} />
+              <Upload
+                className={`w-12 h-12 mx-auto mb-3 ${
+                  isDragActive ? "text-indigo-500" : "text-gray-400"
+                }`}
+              />
               {isDragActive ? (
                 <p className="font-medium text-indigo-600">Drop it here!</p>
               ) : (
@@ -245,7 +293,6 @@ function ResumeAnalyzerInner() {
               )}
             </div>
 
-            {/* File preview */}
             {file && (
               <div className="mt-4 p-3 bg-gradient-to-r from-indigo-50 to-purple-50 border border-indigo-200 rounded-xl flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 min-w-0">
@@ -254,7 +301,9 @@ function ResumeAnalyzerInner() {
                   </div>
                   <div className="min-w-0">
                     <p className="text-sm font-medium truncate">{file.name}</p>
-                    <p className="text-xs text-gray-500">{(file.size / 1024).toFixed(1)} KB</p>
+                    <p className="text-xs text-gray-500">
+                      {(file.size / 1024).toFixed(1)} KB
+                    </p>
                   </div>
                 </div>
                 <button
@@ -339,7 +388,10 @@ function ResumeAnalyzerInner() {
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {analysis.keywords.slice(0, 12).map((k, i) => (
-                        <span key={i} className="px-2.5 py-1 bg-gradient-to-r from-indigo-100 to-purple-100 text-indigo-700 rounded-full text-xs font-medium">
+                        <span
+                          key={i}
+                          className="px-2.5 py-1 bg-gradient-to-r from-indigo-100 to-purple-100 text-indigo-700 rounded-full text-xs font-medium"
+                        >
                           {k}
                         </span>
                       ))}
@@ -396,7 +448,10 @@ function ResumeAnalyzerInner() {
                       <p className="font-medium text-gray-800 text-sm">{res.fileName}</p>
                       <div className="flex items-center gap-2 mt-0.5">
                         <span className="text-xs text-gray-500">
-                          ATS: <span className="font-semibold text-indigo-600">{res.analysis?.atsScore ?? "—"}%</span>
+                          ATS:{" "}
+                          <span className="font-semibold text-indigo-600">
+                            {res.analysis?.atsScore ?? "—"}%
+                          </span>
                         </span>
                       </div>
                     </div>
@@ -424,7 +479,6 @@ function ResumeAnalyzerInner() {
   );
 }
 
-/* ---------- Export with ErrorBoundary ---------- */
 export default function ResumeAnalyzer() {
   return (
     <ErrorBoundary>
