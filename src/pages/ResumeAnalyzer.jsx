@@ -1,21 +1,79 @@
 import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
+// Read store directly — no useSelector hook (that crashed before),
+// but the store itself always has the live token even if localStorage was cleared.
+import { store } from "../store/store";
 
 const _env = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 const API_BASE = _env
   ? (_env.endsWith("/api") ? _env : `${_env}/api`)
   : "/api";
 
-const getToken = () => {
-  try {
-    const raw = localStorage.getItem("user");
-    if (!raw) return null;
-    const u = JSON.parse(raw);
-    return u?.token || u?.accessToken || u?.jwt || null;
-  } catch {
-    return null;
+// ---------- Token extraction: Redux first, localStorage fallback ----------
+const extractToken = (obj) => {
+  if (!obj || typeof obj !== "object") return null;
+  const candidates = [
+    obj.token,
+    obj.accessToken,
+    obj.jwt,
+    obj.authToken,
+    obj.data?.token,
+    obj.data?.accessToken,
+    obj.user?.token,
+    obj.auth?.token,
+  ];
+  for (const t of candidates) {
+    if (typeof t === "string" && t.length > 10) return t;
   }
+  return null;
+};
+
+const getToken = () => {
+  // 1. Try Redux store (in-memory, survives 401 cascades)
+  try {
+    const state = store?.getState?.();
+    const reduxUser =
+      state?.auth?.user ||
+      state?.user?.current ||
+      state?.user?.user ||
+      state?.auth?.currentUser;
+    const rt = extractToken(reduxUser);
+    if (rt) {
+      console.log("[ResumeAnalyzer] Token from Redux ✓", rt.length, "chars");
+      return rt;
+    }
+  } catch (e) {
+    console.warn("[ResumeAnalyzer] Redux read failed:", e?.message);
+  }
+
+  // 2. Try localStorage under all known keys
+  try {
+    for (const key of ["user", "auth", "token", "currentUser"]) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      // Some apps store bare JWT string instead of JSON
+      if (raw.startsWith("eyJ") && raw.length > 20) {
+        console.log("[ResumeAnalyzer] Token from localStorage[raw] ✓", raw.length, "chars");
+        return raw;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        const lt = extractToken(parsed);
+        if (lt) {
+          console.log(`[ResumeAnalyzer] Token from localStorage["${key}"] ✓`, lt.length, "chars");
+          return lt;
+        }
+      } catch {
+        /* not JSON, skip */
+      }
+    }
+  } catch (e) {
+    console.warn("[ResumeAnalyzer] localStorage read failed:", e?.message);
+  }
+
+  console.warn("[ResumeAnalyzer] No token found in Redux or localStorage");
+  return null;
 };
 
 // ---------- Error Boundary ----------
@@ -36,12 +94,26 @@ class ErrorBoundary extends React.Component {
         <div style={{ padding: "80px 20px", fontFamily: "sans-serif" }}>
           <h2 style={{ color: "#dc2626" }}>Resume Analyzer failed to load</h2>
           <p>{this.state.error?.message || "Unknown error"}</p>
-          <pre style={{ fontSize: 12, background: "#f3f4f6", padding: 12, overflow: "auto" }}>
+          <pre
+            style={{
+              fontSize: 12,
+              background: "#f3f4f6",
+              padding: 12,
+              overflow: "auto",
+            }}
+          >
             {String(this.state.error?.stack || "").slice(0, 600)}
           </pre>
           <button
             onClick={() => window.location.reload()}
-            style={{ padding: "8px 16px", background: "#4f46e5", color: "white", border: 0, borderRadius: 6, cursor: "pointer" }}
+            style={{
+              padding: "8px 16px",
+              background: "#4f46e5",
+              color: "white",
+              border: 0,
+              borderRadius: 6,
+              cursor: "pointer",
+            }}
           >
             Reload
           </button>
@@ -66,7 +138,11 @@ function ResumeAnalyzerInner() {
     const update = () => setHasToken(!!getToken());
     update();
     window.addEventListener("focus", update);
-    return () => window.removeEventListener("focus", update);
+    window.addEventListener("storage", update);
+    return () => {
+      window.removeEventListener("focus", update);
+      window.removeEventListener("storage", update);
+    };
   }, []);
 
   const isAcceptable = (f) => {
@@ -120,13 +196,36 @@ function ResumeAnalyzerInner() {
       toast.error("Please select a file first");
       return;
     }
+
+    // Try Redux + localStorage fallback — both re-read fresh at click time
     const token = getToken();
     if (!token) {
       setHasToken(false);
-      toast.error("Not logged in. Please log in again.", { duration: 5000 });
+      toast.error(
+        (t) => (
+          <span>
+            Not logged in.{" "}
+            <button
+              onClick={() => {
+                localStorage.removeItem("user");
+                window.location.href = "/login";
+              }}
+              style={{
+                textDecoration: "underline",
+                fontWeight: "bold",
+                color: "#4f46e5",
+              }}
+            >
+              Click here to log in
+            </button>
+          </span>
+        ),
+        { duration: 15000 }
+      );
       return;
     }
 
+    setHasToken(true);
     setUploading(true);
     try {
       const formData = new FormData();
@@ -152,7 +251,13 @@ function ResumeAnalyzerInner() {
           ? `Network error (${err.code || err.message}). Retry in 60s.`
           : `${status} — ${body?.message || body?.error || "Server error"}`;
       toast.error(`Upload failed: ${msg}`, { duration: 15000 });
-      if (status === 401) setHasToken(false);
+      if (status === 401) {
+        setHasToken(false);
+        // Clear stale session so interceptor doesn't keep failing
+        try {
+          localStorage.removeItem("user");
+        } catch {}
+      }
     } finally {
       setUploading(false);
     }
@@ -210,7 +315,16 @@ function ResumeAnalyzerInner() {
             htmlFor="resume-input"
             className="flex flex-col items-center justify-center w-full h-32 border-2 border-dashed border-indigo-300 rounded-xl cursor-pointer hover:bg-indigo-50 transition-colors"
           >
-            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#6366f1" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="40"
+              height="40"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#6366f1"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
               <polyline points="17 8 12 3 7 8" />
               <line x1="12" y1="3" x2="12" y2="15" />
@@ -230,14 +344,14 @@ function ResumeAnalyzerInner() {
           </label>
 
           {file && (
-            <div className="mt-4 flex items-center justify-between p-3 bg-indigo-50 rounded-xl">
+            <div className="mt-4 flex items-center justify-between p-3 bg-indigo-50 rounded-xl gap-2">
               <span className="text-sm font-medium text-gray-800 truncate max-w-xs">
                 {file.name || "resume.pdf"}
               </span>
               <button
                 onClick={handleAnalyze}
                 disabled={uploading}
-                className="bg-gradient-to-r from-indigo-600 to-purple-600 text-white px-6 py-2 rounded-lg font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="bg-gradient-to-r from-indigo-600 to-purple-600 text-white px-6 py-2 rounded-lg font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
               >
                 {uploading ? "Analyzing..." : "Analyze"}
               </button>
@@ -269,25 +383,31 @@ function ResumeAnalyzerInner() {
               <div>
                 <h3 className="font-semibold text-green-600 mb-2">✓ Strengths</h3>
                 <ul className="list-disc list-inside space-y-1 text-gray-600">
-                  {(analysis?.strengths || []).length > 0
-                    ? analysis.strengths.map((s, i) => <li key={i}>{s}</li>)
-                    : <li className="text-gray-400">None reported</li>}
+                  {(analysis?.strengths || []).length > 0 ? (
+                    analysis.strengths.map((s, i) => <li key={i}>{s}</li>)
+                  ) : (
+                    <li className="text-gray-400">None reported</li>
+                  )}
                 </ul>
               </div>
               <div>
                 <h3 className="font-semibold text-red-600 mb-2">⚠ Areas to Improve</h3>
                 <ul className="list-disc list-inside space-y-1 text-gray-600">
-                  {(analysis?.weaknesses || []).length > 0
-                    ? analysis.weaknesses.map((w, i) => <li key={i}>{w}</li>)
-                    : <li className="text-gray-400">None reported</li>}
+                  {(analysis?.weaknesses || []).length > 0 ? (
+                    analysis.weaknesses.map((w, i) => <li key={i}>{w}</li>)
+                  ) : (
+                    <li className="text-gray-400">None reported</li>
+                  )}
                 </ul>
               </div>
               <div>
                 <h3 className="font-semibold text-amber-600 mb-2">💡 Suggestions</h3>
                 <ul className="list-disc list-inside space-y-1 text-gray-600">
-                  {(analysis?.suggestions || []).length > 0
-                    ? analysis.suggestions.map((s, i) => <li key={i}>{s}</li>)
-                    : <li className="text-gray-400">None reported</li>}
+                  {(analysis?.suggestions || []).length > 0 ? (
+                    analysis.suggestions.map((s, i) => <li key={i}>{s}</li>)
+                  ) : (
+                    <li className="text-gray-400">None reported</li>
+                  )}
                 </ul>
               </div>
               {(analysis?.keywords || []).length > 0 && (
@@ -295,7 +415,10 @@ function ResumeAnalyzerInner() {
                   <h3 className="font-semibold text-indigo-600 mb-2">Keywords Found</h3>
                   <div className="flex flex-wrap gap-2">
                     {analysis.keywords.slice(0, 10).map((k, i) => (
-                      <span key={i} className="px-2 py-1 bg-indigo-100 text-indigo-700 rounded-full text-xs">
+                      <span
+                        key={i}
+                        className="px-2 py-1 bg-indigo-100 text-indigo-700 rounded-full text-xs"
+                      >
                         {k}
                       </span>
                     ))}
@@ -314,7 +437,10 @@ function ResumeAnalyzerInner() {
           ) : resumes.length > 0 ? (
             <div className="space-y-3">
               {resumes.map((r) => (
-                <div key={r._id} className="flex items-center justify-between p-3 bg-gray-50 rounded-xl">
+                <div
+                  key={r._id}
+                  className="flex items-center justify-between p-3 bg-gray-50 rounded-xl"
+                >
                   <div>
                     <p className="font-medium text-gray-800">{r.fileName}</p>
                     <p className="text-xs text-gray-500">
@@ -325,7 +451,14 @@ function ResumeAnalyzerInner() {
                     onClick={() => deleteResume(r._id)}
                     className="text-red-500 hover:text-red-700"
                   >
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <svg
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                    >
                       <polyline points="3 6 5 6 21 6" />
                       <path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6" />
                       <path d="M10 11v6M14 11v6" />
@@ -344,7 +477,7 @@ function ResumeAnalyzerInner() {
   );
 }
 
-// ---------- Export with ErrorBoundary ----------
+// ---------- Export ----------
 export default function ResumeAnalyzer() {
   return (
     <ErrorBoundary>
