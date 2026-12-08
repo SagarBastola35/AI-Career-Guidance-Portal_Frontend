@@ -1,82 +1,25 @@
 import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-// Read store directly — no useSelector hook (that crashed before),
-// but the store itself always has the live token even if localStorage was cleared.
-import { store } from "../store/store";
 
 const _env = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 const API_BASE = _env
   ? (_env.endsWith("/api") ? _env : `${_env}/api`)
   : "/api";
 
-// ---------- Token extraction: Redux first, localStorage fallback ----------
-const extractToken = (obj) => {
-  if (!obj || typeof obj !== "object") return null;
-  const candidates = [
-    obj.token,
-    obj.accessToken,
-    obj.jwt,
-    obj.authToken,
-    obj.data?.token,
-    obj.data?.accessToken,
-    obj.user?.token,
-    obj.auth?.token,
-  ];
-  for (const t of candidates) {
-    if (typeof t === "string" && t.length > 10) return t;
-  }
-  return null;
-};
-
 const getToken = () => {
-  // 1. Try Redux store (in-memory, survives 401 cascades)
   try {
-    const state = store?.getState?.();
-    const reduxUser =
-      state?.auth?.user ||
-      state?.user?.current ||
-      state?.user?.user ||
-      state?.auth?.currentUser;
-    const rt = extractToken(reduxUser);
-    if (rt) {
-      console.log("[ResumeAnalyzer] Token from Redux ✓", rt.length, "chars");
-      return rt;
-    }
-  } catch (e) {
-    console.warn("[ResumeAnalyzer] Redux read failed:", e?.message);
+    const raw = localStorage.getItem("user");
+    if (!raw) return null;
+    if (raw.startsWith("eyJ") && raw.length > 20) return raw;
+    const u = JSON.parse(raw);
+    const t = u?.token || u?.accessToken || u?.jwt;
+    return typeof t === "string" && t.length > 10 ? t : null;
+  } catch {
+    return null;
   }
-
-  // 2. Try localStorage under all known keys
-  try {
-    for (const key of ["user", "auth", "token", "currentUser"]) {
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      // Some apps store bare JWT string instead of JSON
-      if (raw.startsWith("eyJ") && raw.length > 20) {
-        console.log("[ResumeAnalyzer] Token from localStorage[raw] ✓", raw.length, "chars");
-        return raw;
-      }
-      try {
-        const parsed = JSON.parse(raw);
-        const lt = extractToken(parsed);
-        if (lt) {
-          console.log(`[ResumeAnalyzer] Token from localStorage["${key}"] ✓`, lt.length, "chars");
-          return lt;
-        }
-      } catch {
-        /* not JSON, skip */
-      }
-    }
-  } catch (e) {
-    console.warn("[ResumeAnalyzer] localStorage read failed:", e?.message);
-  }
-
-  console.warn("[ResumeAnalyzer] No token found in Redux or localStorage");
-  return null;
 };
 
-// ---------- Error Boundary ----------
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -94,19 +37,10 @@ class ErrorBoundary extends React.Component {
         <div style={{ padding: "80px 20px", fontFamily: "sans-serif" }}>
           <h2 style={{ color: "#dc2626" }}>Resume Analyzer failed to load</h2>
           <p>{this.state.error?.message || "Unknown error"}</p>
-          <pre
-            style={{
-              fontSize: 12,
-              background: "#f3f4f6",
-              padding: 12,
-              overflow: "auto",
-            }}
-          >
-            {String(this.state.error?.stack || "").slice(0, 600)}
-          </pre>
           <button
             onClick={() => window.location.reload()}
             style={{
+              marginTop: 16,
               padding: "8px 16px",
               background: "#4f46e5",
               color: "white",
@@ -124,7 +58,6 @@ class ErrorBoundary extends React.Component {
   }
 }
 
-// ---------- Inner component ----------
 function ResumeAnalyzerInner() {
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
@@ -147,14 +80,14 @@ function ResumeAnalyzerInner() {
 
   const isAcceptable = (f) => {
     if (!f) return false;
-    const name = (f.name || "").toLowerCase();
-    const type = (f.type || "").toLowerCase();
+    const n = (f.name || "").toLowerCase();
+    const t = (f.type || "").toLowerCase();
     return (
-      name.endsWith(".pdf") ||
-      name.endsWith(".txt") ||
-      type === "application/pdf" ||
-      type === "application/octet-stream" ||
-      type === "text/plain"
+      n.endsWith(".pdf") ||
+      n.endsWith(".txt") ||
+      t === "application/pdf" ||
+      t === "application/octet-stream" ||
+      t === "text/plain"
     );
   };
 
@@ -180,7 +113,7 @@ function ResumeAnalyzerInner() {
       });
       setResumes(Array.isArray(res.data) ? res.data : []);
     } catch (e) {
-      console.warn("Fetch resumes failed:", e.message);
+      console.warn("Fetch resumes:", e.message);
     } finally {
       setLoadingResumes(false);
     }
@@ -196,8 +129,6 @@ function ResumeAnalyzerInner() {
       toast.error("Please select a file first");
       return;
     }
-
-    // Try Redux + localStorage fallback — both re-read fresh at click time
     const token = getToken();
     if (!token) {
       setHasToken(false);
@@ -205,19 +136,12 @@ function ResumeAnalyzerInner() {
         (t) => (
           <span>
             Not logged in.{" "}
-            <button
-              onClick={() => {
-                localStorage.removeItem("user");
-                window.location.href = "/login";
-              }}
-              style={{
-                textDecoration: "underline",
-                fontWeight: "bold",
-                color: "#4f46e5",
-              }}
+            <a
+              href="/login"
+              style={{ color: "#4f46e5", fontWeight: "bold", textDecoration: "underline" }}
             >
               Click here to log in
-            </button>
+            </a>
           </span>
         ),
         { duration: 15000 }
@@ -251,13 +175,7 @@ function ResumeAnalyzerInner() {
           ? `Network error (${err.code || err.message}). Retry in 60s.`
           : `${status} — ${body?.message || body?.error || "Server error"}`;
       toast.error(`Upload failed: ${msg}`, { duration: 15000 });
-      if (status === 401) {
-        setHasToken(false);
-        // Clear stale session so interceptor doesn't keep failing
-        try {
-          localStorage.removeItem("user");
-        } catch {}
-      }
+      if (status === 401) setHasToken(false);
     } finally {
       setUploading(false);
     }
@@ -294,20 +212,13 @@ function ResumeAnalyzerInner() {
           {!hasToken && (
             <div className="mt-4 inline-block bg-amber-50 border border-amber-300 text-amber-800 px-4 py-2 rounded-lg text-sm">
               ⚠️ Session missing —{" "}
-              <button
-                onClick={() => {
-                  localStorage.removeItem("user");
-                  window.location.href = "/login";
-                }}
-                className="underline font-semibold"
-              >
-                log in again
-              </button>
+              <a href="/login" className="underline font-semibold">
+                log in
+              </a>
             </div>
           )}
         </div>
 
-        {/* Upload Card */}
         <div className="bg-white/80 backdrop-blur-sm border border-white/20 shadow-xl rounded-2xl p-6 mb-6">
           <h2 className="text-xl font-semibold mb-4 text-gray-800">Upload Resume</h2>
 
@@ -375,7 +286,6 @@ function ResumeAnalyzerInner() {
           )}
         </div>
 
-        {/* Analysis Results */}
         {analysis && (
           <div className="bg-white/80 backdrop-blur-sm border border-white/20 shadow-xl rounded-2xl p-6 mb-6">
             <h2 className="text-xl font-semibold mb-4 text-gray-800">Analysis Results</h2>
@@ -429,7 +339,6 @@ function ResumeAnalyzerInner() {
           </div>
         )}
 
-        {/* Previous Analyses */}
         <div className="bg-white/80 backdrop-blur-sm border border-white/20 shadow-xl rounded-2xl p-6">
           <h2 className="text-xl font-semibold mb-4 text-gray-800">Previous Analyses</h2>
           {loadingResumes ? (
@@ -477,7 +386,6 @@ function ResumeAnalyzerInner() {
   );
 }
 
-// ---------- Export ----------
 export default function ResumeAnalyzer() {
   return (
     <ErrorBoundary>
