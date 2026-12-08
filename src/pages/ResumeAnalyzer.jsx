@@ -1,5 +1,4 @@
 import React, { useState, useCallback, useEffect } from "react";
-import axios from "axios";
 import { motion } from "framer-motion";
 import {
   Upload,
@@ -12,26 +11,16 @@ import {
 } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import toast from "react-hot-toast";
+import api from "../services/api"; // ← same service the working pages use
 
-/* ---------- Defensive API base URL ---------- */
-// Handles all env var shapes:
-//   VITE_API_URL="https://backend.onrender.com"      → https://backend.onrender.com/api
-//   VITE_API_URL="https://backend.onrender.com/api"  → https://backend.onrender.com/api
-//   VITE_API_URL unset                                → /api  (relative; relies on Vite proxy or Vercel rewrite)
-const API_BASE = (() => {
-  const env = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
-  if (!env) return "/api";
-  return env.endsWith("/api") ? env : `${env}/api`;
-})();
-
-const getToken = () => {
+const hasToken = () => {
   try {
     const raw = localStorage.getItem("user");
-    if (!raw) return null;
+    if (!raw) return false;
     const u = JSON.parse(raw);
-    return u?.token || u?.accessToken || u?.jwt || null;
+    return !!(u?.token || u?.accessToken || u?.jwt);
   } catch {
-    return null;
+    return false;
   }
 };
 
@@ -53,9 +42,6 @@ class ErrorBoundary extends React.Component {
         <div style={{ padding: "80px 20px", fontFamily: "sans-serif", maxWidth: 700, margin: "0 auto" }}>
           <h2 style={{ color: "#dc2626", marginBottom: 12 }}>Resume Analyzer failed to load</h2>
           <p style={{ color: "#444", marginBottom: 8 }}>{this.state.error?.message || "Unknown error"}</p>
-          <pre style={{ background: "#f3f4f6", padding: 12, fontSize: 11, overflow: "auto", borderRadius: 6, maxHeight: 300 }}>
-            {String(this.state.error?.stack || "").slice(0, 800)}
-          </pre>
           <button
             onClick={() => window.location.reload()}
             style={{ marginTop: 16, padding: "8px 16px", background: "#4f46e5", color: "#fff", border: 0, borderRadius: 6, cursor: "pointer" }}
@@ -80,12 +66,8 @@ function AtsGauge({ score = 0 }) {
     <div className="relative w-32 h-32 shrink-0">
       <svg viewBox="0 0 100 100" className="w-full h-full" style={{ transform: "rotate(-90deg)" }}>
         <circle cx="50" cy="50" r={r} stroke="#e5e7eb" strokeWidth="8" fill="none" />
-        <circle
-          cx="50" cy="50" r={r} stroke={color} strokeWidth="8" fill="none"
-          strokeLinecap="round"
-          strokeDasharray={`${dash} ${circ}`}
-          style={{ transition: "stroke-dasharray 1s ease-out" }}
-        />
+        <circle cx="50" cy="50" r={r} stroke={color} strokeWidth="8" fill="none" strokeLinecap="round"
+          strokeDasharray={`${dash} ${circ}`} style={{ transition: "stroke-dasharray 1s ease-out" }} />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
         <span className="text-3xl font-bold" style={{ color }}>{s}</span>
@@ -135,6 +117,15 @@ function ResumeAnalyzerInner() {
   const [analysis, setAnalysis] = useState(null);
   const [resumes, setResumes] = useState([]);
   const [loadingResumes, setLoadingResumes] = useState(false);
+  const [loggedIn, setLoggedIn] = useState(false);
+
+  // Refresh auth state on mount + focus
+  useEffect(() => {
+    const update = () => setLoggedIn(hasToken());
+    update();
+    window.addEventListener("focus", update);
+    return () => window.removeEventListener("focus", update);
+  }, []);
 
   const onDrop = useCallback((acceptedFiles) => {
     const f = acceptedFiles?.[0];
@@ -154,102 +145,94 @@ function ResumeAnalyzerInner() {
   });
 
   const handleUpload = async () => {
-  if (!file) {
-    toast.error("Please select a file first");
-    return;
-  }
-
-  const token = getToken();
-  if (!token) {
-    toast.error("Session expired. Please log out and log back in.", {
-      duration: 15000,
-    });
-    return;
-  }
-
-  setUploading(true);
-  const formData = new FormData();
-  formData.append("resume", file);
-
-  const uploadUrl = `${API_BASE}/resume/upload`;
-  console.log("[ResumeAnalyzer] POST →", uploadUrl, "| token:", token.length, "chars");
-
-  try {
-    const response = await axios.post(uploadUrl, formData, {
-      headers: {
-        "Content-Type": "multipart/form-data",
-        Authorization: `Bearer ${token}`,
-      },
-      timeout: 90000,
-    });
-    setAnalysis(response.data.resume.analysis);
-    toast.success("Resume analyzed successfully!");
-    fetchResumes();
-  } catch (error) {
-    console.error("[ResumeAnalyzer] Upload failed:", {
-      url: uploadUrl,
-      status: error.response?.status,
-      data: error.response?.data,
-      message: error.message,
-    });
-
-    let detail;
-    if (!error.response) {
-      detail =
-        error.code === "ECONNABORTED"
-          ? "Timeout — Render cold start. Wait 60s and retry."
-          : `Network error: ${error.code || error.message}`;
-    } else {
-      const status = error.response.status;
-      const body = error.response.data;
-      let bodyMsg;
-      if (typeof body === "string") {
-        bodyMsg = body.replace(/<[^>]*>/g, " ").trim().slice(0, 120);
-      } else {
-        bodyMsg =
-          body?.message || body?.error || JSON.stringify(body).slice(0, 120);
-      }
-      detail = `${status} — ${bodyMsg}`;
-      if (status === 401) {
-        detail += " (log out and log back in to refresh token)";
-      }
+    if (!file) {
+      toast.error("Please select a file first");
+      return;
     }
-    toast.error(`Upload failed: ${detail}`, { duration: 20000 });
-  } finally {
-    setUploading(false);
-  }
-};
-  
- const fetchResumes = async () => {
-  setLoadingResumes(true);
-  try {
-    const token = getToken();
-    const response = await axios.get(`${API_BASE}/resume`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      timeout: 60000,
-    });
-    setResumes(Array.isArray(response.data) ? response.data : []);
-  } catch (error) {
-    console.error("[ResumeAnalyzer] Fetch resumes error:", error.message);
-  } finally {
-    setLoadingResumes(false);
-  }
-};
 
-const deleteResume = async (id) => {
-  try {
-    const token = getToken();
-    await axios.delete(`${API_BASE}/resume/${id}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      timeout: 60000,
-    });
-    toast.success("Resume deleted");
-    fetchResumes();
-  } catch {
-    toast.error("Failed to delete");
-  }
-};
-  
+    if (!hasToken()) {
+      toast.error(
+        (t) => (
+          <span>
+            Session expired.{" "}
+            <button
+              onClick={() => {
+                localStorage.removeItem("user");
+                window.location.href = "/login";
+              }}
+              style={{ textDecoration: "underline", fontWeight: "bold", color: "#4f46e5" }}
+            >
+              Log in again
+            </button>
+          </span>
+        ),
+        { duration: 15000 }
+      );
+      return;
+    }
+
+    setUploading(true);
+    const formData = new FormData();
+    formData.append("resume", file);
+
+    try {
+      // api.js interceptor attaches Authorization header automatically
+      const response = await api.post("/resume/upload", formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+        timeout: 90000,
+      });
+      setAnalysis(response.data.resume.analysis);
+      toast.success("Resume analyzed successfully!");
+      fetchResumes();
+    } catch (error) {
+      console.error("[ResumeAnalyzer] Upload failed:", error.response?.status, error.response?.data);
+
+      const status = error.response?.status;
+      const body = error.response?.data;
+      let detail;
+      if (!error.response) {
+        detail =
+          error.code === "ECONNABORTED"
+            ? "Timeout — Render cold start. Wait 60s and retry."
+            : `Network error: ${error.code || error.message}`;
+      } else if (status === 401) {
+        detail = "Session expired — log out and log back in";
+      } else {
+        const bodyMsg =
+          typeof body === "string"
+            ? body.replace(/<[^>]*>/g, " ").trim().slice(0, 120)
+            : body?.message || body?.error || JSON.stringify(body).slice(0, 120);
+        detail = `${status} — ${bodyMsg}`;
+      }
+      toast.error(`Upload failed: ${detail}`, { duration: 20000 });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const fetchResumes = async () => {
+    if (!hasToken()) return;
+    setLoadingResumes(true);
+    try {
+      const response = await api.get("/resume", { timeout: 60000 });
+      setResumes(Array.isArray(response.data) ? response.data : []);
+    } catch (error) {
+      console.error("[ResumeAnalyzer] Fetch resumes error:", error.message);
+    } finally {
+      setLoadingResumes(false);
+    }
+  };
+
+  const deleteResume = async (id) => {
+    try {
+      await api.delete(`/resume/${id}`, { timeout: 60000 });
+      toast.success("Resume deleted");
+      fetchResumes();
+    } catch {
+      toast.error("Failed to delete");
+    }
+  };
+
   useEffect(() => {
     fetchResumes();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -261,11 +244,7 @@ const deleteResume = async (id) => {
     <div className="pt-20 pb-12 px-4 min-h-screen">
       <div className="max-w-6xl mx-auto">
         {/* Header */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="text-center mb-10"
-        >
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="text-center mb-10">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 shadow-lg mb-4">
             <TrendingUp className="w-7 h-7 text-white" />
           </div>
@@ -278,15 +257,25 @@ const deleteResume = async (id) => {
           <p className="text-gray-500 mt-2 max-w-md mx-auto">
             Get instant AI-powered feedback to optimize your resume for applicant tracking systems
           </p>
+          {!loggedIn && (
+            <div className="mt-4 inline-block bg-amber-50 border border-amber-300 text-amber-800 px-4 py-2 rounded-lg text-sm">
+              ⚠️ You are not logged in.{" "}
+              <button
+                onClick={() => {
+                  localStorage.removeItem("user");
+                  window.location.href = "/login";
+                }}
+                className="underline font-semibold"
+              >
+                Log in now
+              </button>
+            </div>
+          )}
         </motion.div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Upload card */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="glass-card rounded-2xl p-6"
-          >
+          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="glass-card rounded-2xl p-6">
             <div className="flex items-center gap-2 mb-4">
               <Upload className="w-5 h-5 text-indigo-600" />
               <h2 className="text-lg font-semibold">Upload Resume</h2>
@@ -301,19 +290,13 @@ const deleteResume = async (id) => {
               }`}
             >
               <input {...getInputProps()} />
-              <Upload
-                className={`w-12 h-12 mx-auto mb-3 ${
-                  isDragActive ? "text-indigo-500" : "text-gray-400"
-                }`}
-              />
+              <Upload className={`w-12 h-12 mx-auto mb-3 ${isDragActive ? "text-indigo-500" : "text-gray-400"}`} />
               {isDragActive ? (
                 <p className="font-medium text-indigo-600">Drop it here!</p>
               ) : (
                 <>
                   <p className="text-gray-700 font-medium">Drag &amp; drop your resume</p>
-                  <p className="text-sm text-gray-400 mt-1">
-                    or click to browse · PDF or TXT · Max 5MB
-                  </p>
+                  <p className="text-sm text-gray-400 mt-1">or click to browse · PDF or TXT · Max 5MB</p>
                 </>
               )}
             </div>
@@ -326,9 +309,7 @@ const deleteResume = async (id) => {
                   </div>
                   <div className="min-w-0">
                     <p className="text-sm font-medium truncate">{file.name}</p>
-                    <p className="text-xs text-gray-500">
-                      {(file.size / 1024).toFixed(1)} KB
-                    </p>
+                    <p className="text-xs text-gray-500">{(file.size / 1024).toFixed(1)} KB</p>
                   </div>
                 </div>
                 <button
@@ -377,11 +358,7 @@ const deleteResume = async (id) => {
           </motion.div>
 
           {/* Results card */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="glass-card rounded-2xl p-6"
-          >
+          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="glass-card rounded-2xl p-6">
             <div className="flex items-center gap-2 mb-4">
               <CheckCircle className="w-5 h-5 text-purple-600" />
               <h2 className="text-lg font-semibold">Analysis Results</h2>
@@ -395,9 +372,7 @@ const deleteResume = async (id) => {
                     <p className="text-sm font-medium text-gray-800">
                       Overall rating: {analysis.overallRating || 0} / 5
                     </p>
-                    <p className="text-xs text-gray-500 mt-1">
-                      Based on ATS best practices
-                    </p>
+                    <p className="text-xs text-gray-500 mt-1">Based on ATS best practices</p>
                   </div>
                 </div>
 
@@ -430,20 +405,14 @@ const deleteResume = async (id) => {
                   <FileText className="w-8 h-8 text-indigo-400" />
                 </div>
                 <p className="text-gray-500 font-medium">No analysis yet</p>
-                <p className="text-sm text-gray-400 mt-1 max-w-xs">
-                  Upload a resume to see AI-powered insights
-                </p>
+                <p className="text-sm text-gray-400 mt-1 max-w-xs">Upload a resume to see AI-powered insights</p>
               </div>
             )}
           </motion.div>
         </div>
 
         {/* Previous analyses */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="mt-8 glass-card rounded-2xl p-6"
-        >
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="mt-8 glass-card rounded-2xl p-6">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <FileText className="w-5 h-5 text-gray-500" />
@@ -473,10 +442,7 @@ const deleteResume = async (id) => {
                       <p className="font-medium text-gray-800 text-sm">{res.fileName}</p>
                       <div className="flex items-center gap-2 mt-0.5">
                         <span className="text-xs text-gray-500">
-                          ATS:{" "}
-                          <span className="font-semibold text-indigo-600">
-                            {res.analysis?.atsScore ?? "—"}%
-                          </span>
+                          ATS: <span className="font-semibold text-indigo-600">{res.analysis?.atsScore ?? "—"}%</span>
                         </span>
                       </div>
                     </div>
