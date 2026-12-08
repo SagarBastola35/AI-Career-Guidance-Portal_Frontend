@@ -1,10 +1,4 @@
-import React, {
-  useState,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-} from "react";
+import React, { useState, useCallback, useEffect, useMemo } from "react";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -18,23 +12,33 @@ import {
   LogIn,
   Sparkles,
   RefreshCw,
-  Wifi,
 } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import toast from "react-hot-toast";
 
-/* ============================================================
-   Storage helpers — token lives at localStorage.token (raw JWT)
-   ============================================================ */
+/* 
+   Token helper — reads from every known storage location
+*/
 const readToken = () => {
   try {
+    // 1. Raw JWT at localStorage.token (your app's actual shape)
     const raw = localStorage.getItem("token");
     if (raw && raw.startsWith("eyJ") && raw.length > 20) return raw;
+
+    // 2. JSON user object at localStorage.user
     const userRaw = localStorage.getItem("user");
     if (userRaw) {
       if (userRaw.startsWith("eyJ")) return userRaw;
       const u = JSON.parse(userRaw);
       const t = u?.token || u?.accessToken || u?.jwt;
+      if (typeof t === "string" && t.length > 10) return t;
+    }
+
+    // 3. JSON auth object at localStorage.auth
+    const authRaw = localStorage.getItem("auth");
+    if (authRaw) {
+      const a = JSON.parse(authRaw);
+      const t = a?.token || a?.accessToken;
       if (typeof t === "string" && t.length > 10) return t;
     }
   } catch {
@@ -47,23 +51,25 @@ const readUserName = () => {
   try {
     const raw = localStorage.getItem("user");
     if (!raw) return null;
-    return JSON.parse(raw)?.name || null;
+    const u = JSON.parse(raw);
+    return u?.name || u?.email || null;
   } catch {
     return null;
   }
 };
 
+/* 
+   API base
+ */
 const API_BASE = (() => {
   const env = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
   if (!env) return "/api";
   return env.endsWith("/api") ? env : `${env}/api`;
 })();
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/* ============================================================
+/* 
    Error Boundary
-   ============================================================ */
+ */
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -89,9 +95,10 @@ class ErrorBoundary extends React.Component {
             </p>
             <button
               onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2 rounded-lg font-medium"
+              className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2 rounded-lg font-medium transition-colors"
             >
-              <RefreshCw className="w-4 h-4" /> Reload page
+              <RefreshCw className="w-4 h-4" />
+              Reload page
             </button>
           </div>
         </div>
@@ -101,15 +108,17 @@ class ErrorBoundary extends React.Component {
   }
 }
 
-/* ============================================================
+/* 
    ATS Gauge
-   ============================================================ */
+ */
 function AtsGauge({ score = 0 }) {
-  const s = Math.max(0, Math.min(100, Number(score) || 0));
+  const clamped = Math.max(0, Math.min(100, Number(score) || 0));
   const r = 42;
   const circ = 2 * Math.PI * r;
-  const dash = (s / 100) * circ;
-  const color = s >= 80 ? "#10b981" : s >= 60 ? "#f59e0b" : "#ef4444";
+  const dash = (clamped / 100) * circ;
+  const color =
+    clamped >= 80 ? "#10b981" : clamped >= 60 ? "#f59e0b" : "#ef4444";
+
   return (
     <div className="relative w-32 h-32 shrink-0">
       <svg
@@ -140,7 +149,7 @@ function AtsGauge({ score = 0 }) {
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
         <span className="text-3xl font-bold" style={{ color }}>
-          {s}
+          {clamped}
         </span>
         <span className="text-xs text-gray-500 font-medium">ATS Score</span>
       </div>
@@ -167,6 +176,8 @@ const PALETTES = {
 
 function ResultSection({ Icon, title, items = [], palette }) {
   const p = PALETTES[palette] || PALETTES.green;
+  const empty = !items || items.length === 0;
+
   return (
     <div className={`rounded-xl border ${p.border} ${p.bg} p-4`}>
       <div
@@ -179,7 +190,7 @@ function ResultSection({ Icon, title, items = [], palette }) {
         </span>
       </div>
       <ul className="space-y-1.5 text-sm text-gray-700">
-        {items.length > 0 ? (
+        {!empty ? (
           items.map((s, i) => (
             <li key={i} className="flex items-start gap-2">
               <span className={`${p.text} mt-0.5`}>•</span>
@@ -194,6 +205,9 @@ function ResultSection({ Icon, title, items = [], palette }) {
   );
 }
 
+/* ============================================================
+   Skeleton loader
+   ============================================================ */
 function ResumeSkeleton() {
   return (
     <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl animate-pulse">
@@ -211,23 +225,27 @@ function ResumeSkeleton() {
    ============================================================ */
 function ResumeAnalyzerInner() {
   const [file, setFile] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [phase, setPhase] = useState("idle"); // idle | uploading | processing
-  const [elapsed, setElapsed] = useState(0);
+  const [uploading, setUploading] = useState(false);
   const [analysis, setAnalysis] = useState(null);
   const [resumes, setResumes] = useState([]);
   const [loadingResumes, setLoadingResumes] = useState(false);
   const [token, setToken] = useState(null);
   const [userName, setUserName] = useState(null);
 
-  const cancelRef = useRef(false);
-  const timerRef = useRef(null);
-
-  // Sync auth state on mount + focus + multi-tab updates
+  // Sync auth state
   useEffect(() => {
     const refresh = () => {
       setToken(readToken());
-      setUserName(readUserName());
+      setUserName(readUser_name_safe());
+    };
+    const readUser_name_safe = () => {
+      try {
+        const raw = localStorage.getItem("user");
+        if (!raw) return null;
+        return JSON.parse(raw)?.name || null;
+      } catch {
+        return null;
+      }
     };
     refresh();
     window.addEventListener("focus", refresh);
@@ -238,7 +256,7 @@ function ResumeAnalyzerInner() {
     };
   }, []);
 
-  /* ---------- Fetch previous resumes ---------- */
+  /* ------ fetch list ------ */
   const fetchResumes = useCallback(async (explicitToken = null) => {
     const t = explicitToken || readToken();
     if (!t) return;
@@ -246,10 +264,11 @@ function ResumeAnalyzerInner() {
     try {
       const { data } = await axios.get(`${API_BASE}/resume`, {
         headers: { Authorization: `Bearer ${t}` },
-        timeout: 30000,
+        timeout: 60000,
       });
       setResumes(Array.isArray(data) ? data : []);
     } catch (e) {
+      // Silent fail — the empty state shows naturally
       if (import.meta.env.DEV) console.warn("fetchResumes:", e.message);
     } finally {
       setLoadingResumes(false);
@@ -260,158 +279,62 @@ function ResumeAnalyzerInner() {
     if (token) fetchResumes();
   }, [token, fetchResumes]);
 
-  /* ---------- Core: upload → poll ---------- */
+  /* ------ upload ------ */
   const handleUpload = useCallback(async () => {
     if (!file) return toast.error("Please select a file first");
 
     const freshToken = readToken();
     if (!freshToken) {
-      return toast.error("No session found. Please log in again.", {
-        duration: 8000,
-      });
-    }
-
-    if (file.size > 5 * 1024 * 1024) {
       return toast.error(
-        `File is ${(file.size / 1024 / 1024).toFixed(1)}MB — max 5MB.`
+        "No session found. Please click 'Log in again' at the top.",
+        { duration: 8000 }
       );
     }
 
-    cancelRef.current = false;
-    setBusy(true);
-    setPhase("uploading");
-    setElapsed(0);
-
-    const startTime = Date.now();
-    timerRef.current = setInterval(() => {
-      setElapsed(Math.floor((Date.now() - startTime) / 1000));
-    }, 1000);
-
+    setUploading(true);
     const formData = new FormData();
-    formData.append("resume", file, file.name || "resume.pdf");
+    formData.append("resume", file);
 
     try {
-      /* ----- STEP 1: Upload (fast, <5s) ----- */
-      const uploadRes = await axios.post(
+      const { data } = await axios.post(
         `${API_BASE}/resume/upload`,
         formData,
         {
           headers: { Authorization: `Bearer ${freshToken}` },
-          timeout: 60000,
+          timeout: 90000,
         }
       );
 
-      const jobId = uploadRes.data?.jobId;
-      if (!jobId) throw new Error("Server did not return a jobId");
-
-      console.log(`[Upload] jobId=${jobId}`);
-      setPhase("processing");
-
-      /* ----- STEP 2: Poll (each request <1s) ----- */
-      const MAX_WAIT = 5 * 60 * 1000; // 5 min
-      const POLL_INTERVAL = 2000; // every 2s
-      const pollStart = Date.now();
-
-      while (Date.now() - pollStart < MAX_WAIT) {
-        if (cancelRef.current)
-          throw Object.assign(new Error("Cancelled"), { cancelled: true });
-
-        await sleep(POLL_INTERVAL);
-        if (cancelRef.current)
-          throw Object.assign(new Error("Cancelled"), { cancelled: true });
-
-        try {
-          const statusRes = await axios.get(
-            `${API_BASE}/resume/status/${jobId}`,
-            {
-              headers: { Authorization: `Bearer ${freshToken}` },
-              timeout: 15000,
-            }
-          );
-
-          const { status, resume, error } = statusRes.data;
-
-          if (status === "completed") {
-            setAnalysis(resume?.analysis || null);
-            toast.success("Resume analyzed successfully!");
-            setFile(null);
-            setPhase("idle");
-            fetchResumes(freshToken);
-            return;
-          }
-
-          if (status === "error") {
-            throw new Error(error || "Analysis failed");
-          }
-
-          // status === "processing" → continue polling
-          console.log(
-            `[Poll] still processing (${Math.round(
-              (Date.now() - pollStart) / 1000
-            )}s)`
-          );
-        } catch (pollErr) {
-          if (
-            pollErr.code === "ERR_CANCELED" ||
-            pollErr.message === "Cancelled"
-          ) {
-            throw pollErr;
-          }
-
-          // 🚨 Hard-stop on 404 — the job no longer exists (server restarted)
-          if (pollErr.response?.status === 404) {
-            throw new Error(
-              "The server lost track of this upload (it may have restarted). Please click Analyze again."
-            );
-          }
-
-          // Otherwise transient (network blip) — keep polling
-          console.warn("[Poll] transient error, retrying:", pollErr.message);
-        }
-      }
-
-      throw new Error("Analysis took too long (>5 min). Please retry.");
+      setAnalysis(data?.resume?.analysis || null);
+      toast.success("Resume analyzed successfully!");
+      setFile(null);
+      fetchResumes(freshToken);
     } catch (error) {
-      setPhase("idle");
+      const status = error.response?.status;
+      const body = error.response?.data;
 
-      let msg;
-      if (error.cancelled) {
-        toast("Upload cancelled", { icon: "🚫" });
-      } else if (error.code === "ERR_NETWORK") {
-        msg =
-          "Upload failed — network dropped. Retry once (should be fast now).";
-      } else if (error.code === "ECONNABORTED") {
-        msg = "Request timed out. Please retry.";
-      } else if (error.response) {
-        const s = error.response.status;
-        const b = error.response.data;
-        const bm =
-          typeof b === "string"
-            ? b.replace(/<[^>]*>/g, " ").trim().slice(0, 120)
-            : b?.message || b?.error || "Server error";
-        msg = `${s} — ${bm}`;
+      let message;
+      if (!error.response) {
+        message =
+          error.code === "ECONNABORTED"
+            ? "Request timed out. Please retry."
+            : "Network error. Check your connection.";
+      } else if (status === 401) {
+        message = "Session expired. Please log in again.";
       } else {
-        msg = error.message || "Upload failed";
+        const raw =
+          typeof body === "string"
+            ? body.replace(/<[^>]*>/g, " ").trim().slice(0, 120)
+            : body?.message || body?.error || "Server error";
+        message = `${status} — ${raw}`;
       }
-      if (!error.cancelled) toast.error(msg, { duration: 15000 });
+      toast.error(`Upload failed: ${message}`, { duration: 15000 });
     } finally {
-      setBusy(false);
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
+      setUploading(false);
     }
   }, [file, fetchResumes]);
 
-  /* ---------- Cancel ---------- */
-  const cancel = useCallback(() => {
-    cancelRef.current = true;
-    if (timerRef.current) clearInterval(timerRef.current);
-    setBusy(false);
-    setPhase("idle");
-  }, []);
-
-  /* ---------- Delete ---------- */
+  /* ------ delete ------ */
   const deleteResume = useCallback(
     async (id) => {
       const t = readToken();
@@ -419,7 +342,7 @@ function ResumeAnalyzerInner() {
       try {
         await axios.delete(`${API_BASE}/resume/${id}`, {
           headers: { Authorization: `Bearer ${t}` },
-          timeout: 30000,
+          timeout: 60000,
         });
         toast.success("Resume deleted");
         fetchResumes();
@@ -430,7 +353,7 @@ function ResumeAnalyzerInner() {
     [fetchResumes]
   );
 
-  /* ---------- Force re-login ---------- */
+  /* ------ force re-login ------ */
   const forceReLogin = useCallback(() => {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
@@ -438,7 +361,7 @@ function ResumeAnalyzerInner() {
     window.location.href = "/login";
   }, []);
 
-  /* ---------- Dropzone ---------- */
+  /* ------ dropzone ------ */
   const onDrop = useCallback((acceptedFiles) => {
     const f = acceptedFiles?.[0];
     if (f) {
@@ -448,15 +371,10 @@ function ResumeAnalyzerInner() {
   }, []);
 
   const onDropRejected = useCallback((rejections) => {
-    const err = rejections?.[0]?.errors?.[0];
-    if (err?.code === "file-too-large") {
-      const mb = rejections[0].file.size / 1024 / 1024;
-      toast.error(`File is ${mb.toFixed(1)}MB — max 5MB.`);
-    } else if (err?.code === "file-invalid-type") {
-      toast.error("Only PDF or TXT files allowed.");
-    } else {
-      toast.error("That file can't be uploaded.");
-    }
+    const reason = rejections?.[0]?.errors?.[0]?.message || "";
+    if (reason.includes("larger")) toast.error("File too large. Max 5MB.");
+    else if (reason.includes("File type")) toast.error("Only PDF or TXT files.");
+    else toast.error("That file can't be uploaded.");
   }, []);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
@@ -465,7 +383,7 @@ function ResumeAnalyzerInner() {
     accept: { "application/pdf": [".pdf"], "text/plain": [".txt"] },
     maxFiles: 1,
     maxSize: 5 * 1024 * 1024,
-    disabled: !token || busy,
+    disabled: !token || uploading,
   });
 
   const ats = useMemo(() => Number(analysis?.atsScore) || 0, [analysis]);
@@ -473,9 +391,13 @@ function ResumeAnalyzerInner() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-indigo-50/40 via-white to-purple-50/40 pt-20 pb-12 px-4">
       <div className="max-w-6xl mx-auto">
-        {/* Session banner */}
+        {/* Session banner (only when missing token) */}
         {!token && (
-          <div className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4">
+          <motion.div
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4"
+          >
             <div className="flex items-start gap-3">
               <XCircle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
               <div className="flex-1">
@@ -483,17 +405,18 @@ function ResumeAnalyzerInner() {
                   Session expired
                 </p>
                 <p className="text-red-700 text-sm mt-0.5">
-                  Log in to analyze a resume.
+                  You need to be logged in to analyze a resume.
                 </p>
               </div>
               <button
                 onClick={forceReLogin}
-                className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg text-sm font-medium shrink-0"
+                className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors shrink-0"
               >
-                <LogIn className="w-4 h-4" /> Log in
+                <LogIn className="w-4 h-4" />
+                Log in
               </button>
             </div>
-          </div>
+          </motion.div>
         )}
 
         {/* Header */}
@@ -536,7 +459,7 @@ function ResumeAnalyzerInner() {
               className={`border-2 border-dashed rounded-xl p-8 text-center transition-all ${
                 !token
                   ? "opacity-50 border-gray-200 cursor-not-allowed"
-                  : busy
+                  : uploading
                   ? "border-gray-200 cursor-wait"
                   : isDragActive
                   ? "border-indigo-500 bg-indigo-50 cursor-copy"
@@ -571,6 +494,7 @@ function ResumeAnalyzerInner() {
               )}
             </div>
 
+            {/* File preview + button */}
             <AnimatePresence>
               {file && token && (
                 <motion.div
@@ -598,55 +522,36 @@ function ResumeAnalyzerInner() {
                         e.stopPropagation();
                         setFile(null);
                       }}
-                      disabled={busy}
+                      disabled={uploading}
                       aria-label="Remove file"
-                      className="text-gray-400 hover:text-red-500 p-1 shrink-0 disabled:opacity-40"
+                      className="text-gray-400 hover:text-red-500 p-1 shrink-0 transition-colors disabled:opacity-40"
                     >
                       <XCircle className="w-5 h-5" />
                     </button>
                   </div>
 
-                  {!busy ? (
-                    <button
-                      onClick={handleUpload}
-                      className="mt-4 w-full bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-2.5 rounded-xl font-medium hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
-                    >
-                      <Sparkles className="w-4 h-4" /> Analyze Resume
-                    </button>
-                  ) : (
-                    <div className="mt-4 space-y-2">
-                      <div className="h-2 bg-gray-200 rounded-full overflow-hidden">
-                        <motion.div
-                          className="h-full bg-gradient-to-r from-indigo-500 to-purple-600 animate-pulse rounded-full"
-                          animate={{ width: "100%" }}
-                          transition={{ duration: 0.5 }}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-gray-600 flex items-center gap-1.5">
-                          <Wifi className="w-3.5 h-3.5 text-amber-500 animate-pulse" />
-                          {phase === "uploading"
-                            ? "Uploading..."
-                            : "AI is analyzing"}{" "}
-                          · {elapsed}s
-                        </span>
-                        <button
-                          onClick={cancel}
-                          className="text-red-500 hover:text-red-700 font-medium"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                      <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5">
-                        ⏳ Safe to wait 30–90s. Polling every 2s keeps the
-                        connection alive.
-                      </p>
-                    </div>
-                  )}
+                  <button
+                    onClick={handleUpload}
+                    disabled={uploading}
+                    className="mt-4 w-full bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-2.5 rounded-xl font-medium hover:opacity-95 active:scale-[0.99] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                  >
+                    {uploading ? (
+                      <>
+                        <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                        Analyzing with AI...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4" />
+                        Analyze Resume
+                      </>
+                    )}
+                  </button>
                 </motion.div>
               )}
             </AnimatePresence>
 
+            {/* Score bar */}
             {analysis && (
               <motion.div
                 initial={{ opacity: 0 }}
@@ -717,7 +622,8 @@ function ResumeAnalyzerInner() {
                 {analysis.keywords?.length > 0 && (
                   <div>
                     <div className="flex items-center gap-2 mb-2 text-indigo-600 font-semibold text-sm">
-                      <FileText className="w-4 h-4" /> Detected Keywords
+                      <FileText className="w-4 h-4" />
+                      Detected Keywords
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {analysis.keywords.slice(0, 12).map((k, i) => (
