@@ -24,6 +24,17 @@ const API_BASE = (() => {
   return env.endsWith("/api") ? env : `${env}/api`;
 })();
 
+const getToken = () => {
+  try {
+    const raw = localStorage.getItem("user");
+    if (!raw) return null;
+    const u = JSON.parse(raw);
+    return u?.token || u?.accessToken || u?.jwt || null;
+  } catch {
+    return null;
+  }
+};
+
 /* ---------- Error Boundary ---------- */
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -143,66 +154,72 @@ function ResumeAnalyzerInner() {
   });
 
   const handleUpload = async () => {
-    if (!file) {
-      toast.error("Please select a file first");
-      return;
-    }
+  if (!file) {
+    toast.error("Please select a file first");
+    return;
+  }
 
-    setUploading(true);
-    const formData = new FormData();
-    formData.append("resume", file);
+  const token = getToken();
+  if (!token) {
+    toast.error("Session expired. Please log out and log back in.", {
+      duration: 15000,
+    });
+    return;
+  }
 
-    const uploadUrl = `${API_BASE}/resume/upload`;
-    console.log("[ResumeAnalyzer] POST →", uploadUrl);
+  setUploading(true);
+  const formData = new FormData();
+  formData.append("resume", file);
 
-    try {
-      const response = await axios.post(uploadUrl, formData, {
-        headers: { "Content-Type": "multipart/form-data" },
-        timeout: 90000,
-      });
-      setAnalysis(response.data.resume.analysis);
-      toast.success("Resume analyzed successfully!");
-      fetchResumes();
-    } catch (error) {
-      // Log every detail to console for debugging
-      console.error("[ResumeAnalyzer] Upload failed:", {
-        url: uploadUrl,
-        status: error.response?.status,
-        statusText: error.response?.statusText,
-        data: error.response?.data,
-        message: error.message,
-        code: error.code,
-      });
+  const uploadUrl = `${API_BASE}/resume/upload`;
+  console.log("[ResumeAnalyzer] POST →", uploadUrl, "| token:", token.length, "chars");
 
-      // Show the real reason in the toast
-      let detail;
-      if (!error.response) {
-        if (error.code === "ECONNABORTED") {
-          detail = "Timeout — Render cold start. Wait 60s and retry.";
-        } else {
-          detail = `Network error: ${error.code || error.message}. URL: ${uploadUrl}`;
-        }
+  try {
+    const response = await axios.post(uploadUrl, formData, {
+      headers: {
+        "Content-Type": "multipart/form-data",
+        Authorization: `Bearer ${token}`,
+      },
+      timeout: 90000,
+    });
+    setAnalysis(response.data.resume.analysis);
+    toast.success("Resume analyzed successfully!");
+    fetchResumes();
+  } catch (error) {
+    console.error("[ResumeAnalyzer] Upload failed:", {
+      url: uploadUrl,
+      status: error.response?.status,
+      data: error.response?.data,
+      message: error.message,
+    });
+
+    let detail;
+    if (!error.response) {
+      detail =
+        error.code === "ECONNABORTED"
+          ? "Timeout — Render cold start. Wait 60s and retry."
+          : `Network error: ${error.code || error.message}`;
+    } else {
+      const status = error.response.status;
+      const body = error.response.data;
+      let bodyMsg;
+      if (typeof body === "string") {
+        bodyMsg = body.replace(/<[^>]*>/g, " ").trim().slice(0, 120);
       } else {
-        const status = error.response.status;
-        const body = error.response.data;
-        let bodyMsg;
-        if (typeof body === "string") {
-          // HTML error (404 page) — take first line
-          bodyMsg = body.replace(/<[^>]*>/g, " ").trim().slice(0, 120);
-        } else {
-          bodyMsg = body?.message || body?.error || JSON.stringify(body).slice(0, 120);
-        }
-        detail = `${status} — ${bodyMsg}`;
-        if (status === 404) {
-          detail += ` (URL: ${uploadUrl})`;
-        }
+        bodyMsg =
+          body?.message || body?.error || JSON.stringify(body).slice(0, 120);
       }
-      toast.error(`Upload failed: ${detail}`, { duration: 20000 });
-    } finally {
-      setUploading(false);
+      detail = `${status} — ${bodyMsg}`;
+      if (status === 401) {
+        detail += " (log out and log back in to refresh token)";
+      }
     }
-  };
-
+    toast.error(`Upload failed: ${detail}`, { duration: 20000 });
+  } finally {
+    setUploading(false);
+  }
+};
+  
   const fetchResumes = async () => {
     setLoadingResumes(true);
     try {
