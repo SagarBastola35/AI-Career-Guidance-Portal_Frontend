@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useEffect } from "react";
+import axios from "axios";
 import { motion } from "framer-motion";
 import {
   Upload,
@@ -11,7 +12,26 @@ import {
 } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import toast from "react-hot-toast";
-import api from "../services/api";
+
+/* ---------- Safe URL + token helpers ---------- */
+const getApiBase = () => {
+  const env = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+  if (!env) return "/api";
+  return env.endsWith("/api") ? env : `${env}/api`;
+};
+const API_BASE = getApiBase();
+
+const getToken = () => {
+  try {
+    const raw = localStorage.getItem("user");
+    if (!raw) return null;
+    if (raw.startsWith("eyJ") && raw.length > 20) return raw;
+    const u = JSON.parse(raw);
+    return u?.token || u?.accessToken || u?.jwt || null;
+  } catch {
+    return null;
+  }
+};
 
 /* ---------- Error Boundary ---------- */
 class ErrorBoundary extends React.Component {
@@ -130,22 +150,40 @@ function ResumeAnalyzerInner() {
       return;
     }
 
-    // ✅ No pre-check. api.js interceptor attaches the token automatically,
-    // exactly the same way it does for login, dashboard, profile, AI chat.
+    const token = getToken();
+    console.log("[ResumeAnalyzer] localStorage.user:", localStorage.getItem("user"));
+    console.log("[ResumeAnalyzer] Token:", token ? `${token.length} chars` : "NONE");
+
+    if (!token) {
+      toast.error(
+        "No session found. Please log out and log back in.",
+        { duration: 10000 }
+      );
+      return;
+    }
+
     setUploading(true);
     const formData = new FormData();
     formData.append("resume", file);
+    const uploadUrl = `${API_BASE}/resume/upload`;
+    console.log("[ResumeAnalyzer] POST →", uploadUrl);
 
     try {
-      const response = await api.post("/api/resume/upload", formData, {
-        headers: { "Content-Type": "multipart/form-data" },
+      // ⚠️ DO NOT set Content-Type. Browser sets it with correct boundary.
+      // Setting it manually drops the Authorization header in some axios versions.
+      const response = await axios.post(uploadUrl, formData, {
+        headers: { Authorization: `Bearer ${token}` },
         timeout: 90000,
       });
       setAnalysis(response.data.resume.analysis);
       toast.success("Resume analyzed successfully!");
       fetchResumes();
     } catch (error) {
-      console.error("[ResumeAnalyzer] Upload failed:", error.response?.status, error.response?.data);
+      console.error("[ResumeAnalyzer] Upload error:", {
+        status: error.response?.status,
+        data: error.response?.data,
+        message: error.message,
+      });
 
       const status = error.response?.status;
       const body = error.response?.data;
@@ -155,6 +193,8 @@ function ResumeAnalyzerInner() {
           error.code === "ECONNABORTED"
             ? "Timeout — Render cold start. Wait 60s and retry."
             : `Network error: ${error.code || error.message}`;
+      } else if (status === 401) {
+        detail = "Token rejected — log out and log back in.";
       } else {
         const bodyMsg =
           typeof body === "string"
@@ -169,9 +209,14 @@ function ResumeAnalyzerInner() {
   };
 
   const fetchResumes = async () => {
+    const token = getToken();
+    if (!token) return;
     setLoadingResumes(true);
     try {
-      const response = await api.get("/api/resume", { timeout: 60000 });
+      const response = await axios.get(`${API_BASE}/resume`, {
+        headers: { Authorization: `Bearer ${token}` },
+        timeout: 60000,
+      });
       setResumes(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
       console.error("[ResumeAnalyzer] Fetch resumes error:", error.message);
@@ -181,8 +226,13 @@ function ResumeAnalyzerInner() {
   };
 
   const deleteResume = async (id) => {
+    const token = getToken();
+    if (!token) return;
     try {
-      await api.delete(`/api/resume/${id}`, { timeout: 60000 });
+      await axios.delete(`${API_BASE}/resume/${id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        timeout: 60000,
+      });
       toast.success("Resume deleted");
       fetchResumes();
     } catch {
