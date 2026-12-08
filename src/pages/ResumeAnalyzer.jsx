@@ -220,28 +220,36 @@ function ResumeAnalyzerInner() {
   }
 };
   
-  const fetchResumes = async () => {
-    setLoadingResumes(true);
-    try {
-      const response = await axios.get(`${API_BASE}/resume`, { timeout: 60000 });
-      setResumes(Array.isArray(response.data) ? response.data : []);
-    } catch (error) {
-      console.error("[ResumeAnalyzer] Fetch resumes error:", error.message);
-    } finally {
-      setLoadingResumes(false);
-    }
-  };
+ const fetchResumes = async () => {
+  setLoadingResumes(true);
+  try {
+    const token = getToken();
+    const response = await axios.get(`${API_BASE}/resume`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      timeout: 60000,
+    });
+    setResumes(Array.isArray(response.data) ? response.data : []);
+  } catch (error) {
+    console.error("[ResumeAnalyzer] Fetch resumes error:", error.message);
+  } finally {
+    setLoadingResumes(false);
+  }
+};
 
-  const deleteResume = async (id) => {
-    try {
-      await axios.delete(`${API_BASE}/resume/${id}`, { timeout: 60000 });
-      toast.success("Resume deleted");
-      fetchResumes();
-    } catch {
-      toast.error("Failed to delete");
-    }
-  };
-
+const deleteResume = async (id) => {
+  try {
+    const token = getToken();
+    await axios.delete(`${API_BASE}/resume/${id}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      timeout: 60000,
+    });
+    toast.success("Resume deleted");
+    fetchResumes();
+  } catch {
+    toast.error("Failed to delete");
+  }
+};
+  
   useEffect(() => {
     fetchResumes();
     // eslint-disable-next-line react-hooks/exhaustive-deps
