@@ -14,18 +14,18 @@ import {
 import { useDropzone } from "react-dropzone";
 import toast from "react-hot-toast";
 
-const getApiBase = () => {
+/* ---------- Build API base (always ends with /api) ---------- */
+const API_BASE = (() => {
   const env = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
   if (!env) return "/api";
   return env.endsWith("/api") ? env : `${env}/api`;
-};
-const API_BASE = getApiBase();
+})();
 
+/* ---------- Token helpers ---------- */
 const getStoredUser = () => {
   try {
     const raw = localStorage.getItem("user");
-    if (!raw) return null;
-    return JSON.parse(raw);
+    return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
   }
@@ -51,11 +51,31 @@ class ErrorBoundary extends React.Component {
   render() {
     if (this.state.hasError) {
       return (
-        <div style={{ padding: "80px 20px", fontFamily: "sans-serif", maxWidth: 700, margin: "0 auto" }}>
-          <h2 style={{ color: "#dc2626", marginBottom: 12 }}>Resume Analyzer failed to load</h2>
+        <div
+          style={{
+            padding: "80px 20px",
+            fontFamily: "sans-serif",
+            maxWidth: 700,
+            margin: "0 auto",
+          }}
+        >
+          <h2 style={{ color: "#dc2626", marginBottom: 12 }}>
+            Resume Analyzer failed to load
+          </h2>
           <p>{this.state.error?.message || "Unknown error"}</p>
-          <button onClick={() => window.location.reload()} style={{ marginTop: 16, padding: "8px 16px", background: "#4f46e5", color: "#fff", border: 0, borderRadius: 6, cursor: "pointer" }}>
-            Reload page
+          <button
+            onClick={() => window.location.reload()}
+            style={{
+              marginTop: 16,
+              padding: "8px 16px",
+              background: "#4f46e5",
+              color: "#fff",
+              border: 0,
+              borderRadius: 6,
+              cursor: "pointer",
+            }}
+          >
+            Reload
           </button>
         </div>
       );
@@ -64,7 +84,7 @@ class ErrorBoundary extends React.Component {
   }
 }
 
-/* ---------- ATS Gauge ---------- */
+/* ---------- ATS gauge ---------- */
 function AtsGauge({ score = 0 }) {
   const s = Math.max(0, Math.min(100, Number(score) || 0));
   const r = 42;
@@ -73,19 +93,35 @@ function AtsGauge({ score = 0 }) {
   const color = s >= 80 ? "#10b981" : s >= 60 ? "#f59e0b" : "#ef4444";
   return (
     <div className="relative w-32 h-32 shrink-0">
-      <svg viewBox="0 0 100 100" className="w-full h-full" style={{ transform: "rotate(-90deg)" }}>
+      <svg
+        viewBox="0 0 100 100"
+        className="w-full h-full"
+        style={{ transform: "rotate(-90deg)" }}
+      >
         <circle cx="50" cy="50" r={r} stroke="#e5e7eb" strokeWidth="8" fill="none" />
-        <circle cx="50" cy="50" r={r} stroke={color} strokeWidth="8" fill="none" strokeLinecap="round"
-          strokeDasharray={`${dash} ${circ}`} style={{ transition: "stroke-dasharray 1s ease-out" }} />
+        <circle
+          cx="50"
+          cy="50"
+          r={r}
+          stroke={color}
+          strokeWidth="8"
+          fill="none"
+          strokeLinecap="round"
+          strokeDasharray={`${dash} ${circ}`}
+          style={{ transition: "stroke-dasharray 1s ease-out" }}
+        />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="text-3xl font-bold" style={{ color }}>{s}</span>
+        <span className="text-3xl font-bold" style={{ color }}>
+          {s}
+        </span>
         <span className="text-xs text-gray-500 font-medium">ATS Score</span>
       </div>
     </div>
   );
 }
 
+/* ---------- Result section ---------- */
 function ResultSection({ Icon, title, items, palette }) {
   const palettes = {
     green: { bg: "bg-green-50", border: "border-green-200", text: "text-green-600" },
@@ -98,7 +134,9 @@ function ResultSection({ Icon, title, items, palette }) {
       <div className={`flex items-center gap-2 mb-2 ${p.text} font-semibold text-sm`}>
         <Icon className="w-4 h-4" />
         <span>{title}</span>
-        <span className="ml-auto text-xs bg-white px-2 py-0.5 rounded-full font-medium">{items?.length || 0}</span>
+        <span className="ml-auto text-xs bg-white px-2 py-0.5 rounded-full font-medium">
+          {items?.length || 0}
+        </span>
       </div>
       <ul className="space-y-1.5 text-sm text-gray-700">
         {(items || []).length > 0 ? (
@@ -116,23 +154,22 @@ function ResultSection({ Icon, title, items, palette }) {
   );
 }
 
+/* ---------- Inner page ---------- */
 function ResumeAnalyzerInner() {
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [analysis, setAnalysis] = useState(null);
   const [resumes, setResumes] = useState([]);
   const [loadingResumes, setLoadingResumes] = useState(false);
-  const [storedUser, setStoredUser] = useState(null);
+  const [user, setUser] = useState(null);
   const [token, setToken] = useState(null);
 
-  // Refresh stored user on mount + focus
+  // Read localStorage on mount + on focus/storage changes
   useEffect(() => {
     const refresh = () => {
       const u = getStoredUser();
-      const t = getToken(u);
-      setStoredUser(u);
-      setToken(t);
-      console.log("[ResumeAnalyzer] user:", u ? "present" : "null", "| token:", t ? `${t.length} chars` : "NONE");
+      setUser(u);
+      setToken(getToken(u));
     };
     refresh();
     window.addEventListener("focus", refresh);
@@ -165,8 +202,16 @@ function ResumeAnalyzerInner() {
       toast.error("Please select a file first");
       return;
     }
-    if (!token) {
-      toast.error("No session. Please log in again using the button at the top.", { duration: 8000 });
+
+    // Re-read token at click time (in case of a fresh login in another tab)
+    const freshUser = getStoredUser();
+    const freshToken = getToken(freshUser);
+
+    if (!freshToken) {
+      toast.error(
+        "No session found. Please click 'Clear session & log in again' at the top.",
+        { duration: 10000 }
+      );
       return;
     }
 
@@ -174,54 +219,75 @@ function ResumeAnalyzerInner() {
     const formData = new FormData();
     formData.append("resume", file);
 
+    const uploadUrl = `${API_BASE}/resume/upload`;
+    console.log("[ResumeAnalyzer] POST →", uploadUrl, "| token:", freshToken.length, "chars");
+
     try {
-      const response = await axios.post(`${API_BASE}/resume/upload`, formData, {
-        headers: { Authorization: `Bearer ${token}` },
+      // ⚠️ DO NOT set Content-Type — browser sets it with the multipart boundary.
+      // Setting it manually drops the Authorization header in some axios versions.
+      const response = await axios.post(uploadUrl, formData, {
+        headers: { Authorization: `Bearer ${freshToken}` },
         timeout: 90000,
       });
+
       setAnalysis(response.data.resume.analysis);
       toast.success("Resume analyzed successfully!");
-      fetchResumes();
+      fetchResumes(freshToken);
     } catch (error) {
-      console.error("[ResumeAnalyzer] Upload error:", error.response?.status, error.response?.data);
+      console.error("[ResumeAnalyzer] Upload error:", {
+        status: error.response?.status,
+        data: error.response?.data,
+        message: error.message,
+      });
+
       const status = error.response?.status;
       const body = error.response?.data;
       let detail;
+
       if (!error.response) {
-        detail = error.code === "ECONNABORTED" ? "Timeout — retry in 60s" : `Network error: ${error.code || error.message}`;
+        detail =
+          error.code === "ECONNABORTED"
+            ? "Timeout — Render cold start. Wait 60s and retry."
+            : `Network error: ${error.code || error.message}`;
       } else if (status === 401) {
-        detail = "Session invalid — click 'Log in again' at the top";
+        detail = "Session rejected by server — log out and log back in.";
       } else {
-        const bodyMsg = typeof body === "string" ? body.replace(/<[^>]*>/g, " ").trim().slice(0, 120) : body?.message || body?.error || "Server error";
+        const bodyMsg =
+          typeof body === "string"
+            ? body.replace(/<[^>]*>/g, " ").trim().slice(0, 120)
+            : body?.message || body?.error || "Server error";
         detail = `${status} — ${bodyMsg}`;
       }
+
       toast.error(`Upload failed: ${detail}`, { duration: 20000 });
     } finally {
       setUploading(false);
     }
   };
 
-  const fetchResumes = async () => {
-    if (!token) return;
+  const fetchResumes = async (explicitToken = null) => {
+    const t = explicitToken || getToken(getStoredUser());
+    if (!t) return;
     setLoadingResumes(true);
     try {
       const response = await axios.get(`${API_BASE}/resume`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${t}` },
         timeout: 60000,
       });
       setResumes(Array.isArray(response.data) ? response.data : []);
-    } catch (e) {
-      console.error("[ResumeAnalyzer] Fetch resumes error:", e.message);
+    } catch (error) {
+      console.error("[ResumeAnalyzer] Fetch resumes error:", error.message);
     } finally {
       setLoadingResumes(false);
     }
   };
 
   const deleteResume = async (id) => {
-    if (!token) return;
+    const t = getToken(getStoredUser());
+    if (!t) return;
     try {
       await axios.delete(`${API_BASE}/resume/${id}`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${t}` },
         timeout: 60000,
       });
       toast.success("Resume deleted");
@@ -231,6 +297,7 @@ function ResumeAnalyzerInner() {
     }
   };
 
+  // Initial fetch once a token is available
   useEffect(() => {
     if (token) fetchResumes();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -247,15 +314,17 @@ function ResumeAnalyzerInner() {
   return (
     <div className="pt-20 pb-12 px-4 min-h-screen">
       <div className="max-w-6xl mx-auto">
-        {/* ============ SESSION STATUS BANNER ============ */}
-        <div className={`mb-6 rounded-xl p-4 border-2 ${
-          token ? "bg-green-50 border-green-300" : "bg-red-50 border-red-300"
-        }`}>
+        {/* Session banner */}
+        <div
+          className={`mb-6 rounded-xl p-4 border-2 ${
+            token ? "bg-green-50 border-green-300" : "bg-red-50 border-red-300"
+          }`}
+        >
           {token ? (
             <div className="flex items-center gap-2 text-green-800">
               <CheckCircle className="w-5 h-5" />
               <span className="font-semibold">
-                Logged in as {storedUser?.name || storedUser?.email || "user"}
+                Logged in as {user?.name || user?.email || "user"}
               </span>
               <span className="text-xs bg-green-200 px-2 py-0.5 rounded-full">
                 Token: {token.length} chars
@@ -270,8 +339,8 @@ function ResumeAnalyzerInner() {
                 </span>
               </div>
               <p className="text-sm text-red-700 mb-3">
-                Your browser's localStorage has no valid token. This usually happens after a
-                browser clear, a long time away, or an expired session.
+                No valid token found in browser storage. This usually means the
+                session was cleared or expired.
               </p>
               <button
                 onClick={forceReLogin}
@@ -285,21 +354,33 @@ function ResumeAnalyzerInner() {
         </div>
 
         {/* Header */}
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="text-center mb-10">
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="text-center mb-10"
+        >
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 shadow-lg mb-4">
             <TrendingUp className="w-7 h-7 text-white" />
           </div>
           <h1 className="text-3xl md:text-4xl font-bold">
-            AI Resume <span className="bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent">Analyzer</span>
+            AI Resume{" "}
+            <span className="bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent">
+              Analyzer
+            </span>
           </h1>
           <p className="text-gray-500 mt-2 max-w-md mx-auto">
-            Get instant AI-powered feedback to optimize your resume for applicant tracking systems
+            Get instant AI-powered feedback to optimize your resume for
+            applicant tracking systems
           </p>
         </motion.div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Upload card */}
-          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="glass-card rounded-2xl p-6">
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="glass-card rounded-2xl p-6"
+          >
             <div className="flex items-center gap-2 mb-4">
               <Upload className="w-5 h-5 text-indigo-600" />
               <h2 className="text-lg font-semibold">Upload Resume</h2>
@@ -308,21 +389,34 @@ function ResumeAnalyzerInner() {
             <div
               {...getRootProps()}
               className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-all ${
-                !token ? "opacity-50 cursor-not-allowed border-gray-200" :
-                isDragActive ? "border-indigo-500 bg-indigo-50" : "border-gray-300 hover:border-indigo-400 hover:bg-indigo-50/50"
+                !token
+                  ? "opacity-50 border-gray-200"
+                  : isDragActive
+                  ? "border-indigo-500 bg-indigo-50"
+                  : "border-gray-300 hover:border-indigo-400 hover:bg-indigo-50/50"
               }`}
               style={!token ? { pointerEvents: "none" } : {}}
             >
               <input {...getInputProps()} disabled={!token} />
-              <Upload className={`w-12 h-12 mx-auto mb-3 ${isDragActive ? "text-indigo-500" : "text-gray-400"}`} />
+              <Upload
+                className={`w-12 h-12 mx-auto mb-3 ${
+                  isDragActive ? "text-indigo-500" : "text-gray-400"
+                }`}
+              />
               {isDragActive ? (
                 <p className="font-medium text-indigo-600">Drop it here!</p>
               ) : !token ? (
-                <p className="text-gray-500 font-medium">Log in to upload a resume</p>
+                <p className="text-gray-500 font-medium">
+                  Log in to upload a resume
+                </p>
               ) : (
                 <>
-                  <p className="text-gray-700 font-medium">Drag &amp; drop your resume</p>
-                  <p className="text-sm text-gray-400 mt-1">or click to browse · PDF or TXT · Max 5MB</p>
+                  <p className="text-gray-700 font-medium">
+                    Drag &amp; drop your resume
+                  </p>
+                  <p className="text-sm text-gray-400 mt-1">
+                    or click to browse · PDF or TXT · Max 5MB
+                  </p>
                 </>
               )}
             </div>
@@ -336,13 +430,22 @@ function ResumeAnalyzerInner() {
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-medium truncate">{file.name}</p>
-                      <p className="text-xs text-gray-500">{(file.size / 1024).toFixed(1)} KB</p>
+                      <p className="text-xs text-gray-500">
+                        {(file.size / 1024).toFixed(1)} KB
+                      </p>
                     </div>
                   </div>
-                  <button onClick={(e) => { e.stopPropagation(); setFile(null); }} className="text-gray-400 hover:text-red-500 p-1 shrink-0">
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFile(null);
+                    }}
+                    className="text-gray-400 hover:text-red-500 p-1 shrink-0"
+                  >
                     <XCircle className="w-5 h-5" />
                   </button>
                 </div>
+
                 <button
                   onClick={handleUpload}
                   disabled={uploading}
@@ -376,8 +479,12 @@ function ResumeAnalyzerInner() {
             )}
           </motion.div>
 
-          {/* Results */}
-          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="glass-card rounded-2xl p-6">
+          {/* Results card */}
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="glass-card rounded-2xl p-6"
+          >
             <div className="flex items-center gap-2 mb-4">
               <CheckCircle className="w-5 h-5 text-purple-600" />
               <h2 className="text-lg font-semibold">Analysis Results</h2>
@@ -388,21 +495,48 @@ function ResumeAnalyzerInner() {
                 <div className="flex items-center gap-4 p-4 bg-gradient-to-r from-indigo-50 to-purple-50 rounded-xl">
                   <AtsGauge score={ats} />
                   <div>
-                    <p className="text-sm font-medium text-gray-800">Overall rating: {analysis.overallRating || 0} / 5</p>
-                    <p className="text-xs text-gray-500 mt-1">Based on ATS best practices</p>
+                    <p className="text-sm font-medium text-gray-800">
+                      Overall rating: {analysis.overallRating || 0} / 5
+                    </p>
+                    <p className="text-xs text-gray-500 mt-1">
+                      Based on ATS best practices
+                    </p>
                   </div>
                 </div>
-                <ResultSection Icon={CheckCircle} title="Strengths" items={analysis.strengths} palette="green" />
-                <ResultSection Icon={XCircle} title="Areas to Improve" items={analysis.weaknesses} palette="red" />
-                <ResultSection Icon={AlertCircle} title="AI Suggestions" items={analysis.suggestions} palette="amber" />
+
+                <ResultSection
+                  Icon={CheckCircle}
+                  title="Strengths"
+                  items={analysis.strengths}
+                  palette="green"
+                />
+                <ResultSection
+                  Icon={XCircle}
+                  title="Areas to Improve"
+                  items={analysis.weaknesses}
+                  palette="red"
+                />
+                <ResultSection
+                  Icon={AlertCircle}
+                  title="AI Suggestions"
+                  items={analysis.suggestions}
+                  palette="amber"
+                />
+
                 {analysis.keywords?.length > 0 && (
                   <div>
                     <div className="flex items-center gap-2 mb-2 text-indigo-600 font-semibold text-sm">
-                      <FileText className="w-4 h-4" /> Detected Keywords
+                      <FileText className="w-4 h-4" />
+                      Detected Keywords
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {analysis.keywords.slice(0, 12).map((k, i) => (
-                        <span key={i} className="px-2.5 py-1 bg-gradient-to-r from-indigo-100 to-purple-100 text-indigo-700 rounded-full text-xs font-medium">{k}</span>
+                        <span
+                          key={i}
+                          className="px-2.5 py-1 bg-gradient-to-r from-indigo-100 to-purple-100 text-indigo-700 rounded-full text-xs font-medium"
+                        >
+                          {k}
+                        </span>
                       ))}
                     </div>
                   </div>
@@ -414,41 +548,61 @@ function ResumeAnalyzerInner() {
                   <FileText className="w-8 h-8 text-indigo-400" />
                 </div>
                 <p className="text-gray-500 font-medium">No analysis yet</p>
-                <p className="text-sm text-gray-400 mt-1 max-w-xs">Upload a resume to see AI-powered insights</p>
+                <p className="text-sm text-gray-400 mt-1 max-w-xs">
+                  Upload a resume to see AI-powered insights
+                </p>
               </div>
             )}
           </motion.div>
         </div>
 
-        {/* Previous */}
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="mt-8 glass-card rounded-2xl p-6">
+        {/* Previous analyses */}
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="mt-8 glass-card rounded-2xl p-6"
+        >
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <FileText className="w-5 h-5 text-gray-500" />
               <h2 className="text-lg font-semibold">Previous Analyses</h2>
             </div>
             {resumes.length > 0 && (
-              <span className="text-xs bg-indigo-100 text-indigo-700 px-2 py-1 rounded-full font-medium">{resumes.length} total</span>
+              <span className="text-xs bg-indigo-100 text-indigo-700 px-2 py-1 rounded-full font-medium">
+                {resumes.length} total
+              </span>
             )}
           </div>
+
           {loadingResumes ? (
             <p className="text-center py-6 text-gray-500">Loading...</p>
           ) : resumes.length > 0 ? (
             <div className="space-y-3">
               {resumes.map((res) => (
-                <div key={res._id} className="group flex items-center justify-between p-3 bg-gray-50 hover:bg-indigo-50 border border-gray-200 hover:border-indigo-200 rounded-xl transition-all">
+                <div
+                  key={res._id}
+                  className="group flex items-center justify-between p-3 bg-gray-50 hover:bg-indigo-50 border border-gray-200 hover:border-indigo-200 rounded-xl transition-all"
+                >
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-lg bg-white border border-gray-200 flex items-center justify-center shrink-0">
                       <FileText className="w-5 h-5 text-indigo-500" />
                     </div>
                     <div>
-                      <p className="font-medium text-gray-800 text-sm">{res.fileName}</p>
+                      <p className="font-medium text-gray-800 text-sm">
+                        {res.fileName}
+                      </p>
                       <span className="text-xs text-gray-500">
-                        ATS: <span className="font-semibold text-indigo-600">{res.analysis?.atsScore ?? "—"}%</span>
+                        ATS:{" "}
+                        <span className="font-semibold text-indigo-600">
+                          {res.analysis?.atsScore ?? "—"}%
+                        </span>
                       </span>
                     </div>
                   </div>
-                  <button onClick={() => deleteResume(res._id)} className="p-2 text-red-500 hover:bg-red-50 rounded-lg transition-all">
+                  <button
+                    onClick={() => deleteResume(res._id)}
+                    className="p-2 text-red-500 hover:bg-red-50 rounded-lg transition-all"
+                  >
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
