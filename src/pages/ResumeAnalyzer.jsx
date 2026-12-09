@@ -157,9 +157,9 @@ function AtsGauge({ score = 0 }) {
   );
 }
 
-/* ============================================================
+/* 
    Result section
-   ============================================================ */
+*/
 const PALETTES = {
   green: {
     bg: "bg-green-50",
@@ -205,9 +205,9 @@ function ResultSection({ Icon, title, items = [], palette }) {
   );
 }
 
-/* ============================================================
+/* 
    Skeleton loader
-   ============================================================ */
+ */
 function ResumeSkeleton() {
   return (
     <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl animate-pulse">
@@ -220,9 +220,9 @@ function ResumeSkeleton() {
   );
 }
 
-/* ============================================================
+/*
    Main page
-   ============================================================ */
+ */
 function ResumeAnalyzerInner() {
   const [file, setFile] = useState(null);
   const [uploading, setUploading] = useState(false);
@@ -256,7 +256,7 @@ function ResumeAnalyzerInner() {
     };
   }, []);
 
-  /* ------ fetch list ------ */
+  /*  fetch list  */
   const fetchResumes = useCallback(async (explicitToken = null) => {
     const t = explicitToken || readToken();
     if (!t) return;
@@ -279,7 +279,7 @@ function ResumeAnalyzerInner() {
     if (token) fetchResumes();
   }, [token, fetchResumes]);
 
-  /* ------ upload ------ */
+  /*  upload  */
   const handleUpload = useCallback(async () => {
     if (!file) return toast.error("Please select a file first");
 
@@ -334,7 +334,7 @@ function ResumeAnalyzerInner() {
     }
   }, [file, fetchResumes]);
 
-  /* ------ delete ------ */
+  /*  delete */
   const deleteResume = useCallback(
     async (id) => {
       const t = readToken();
@@ -353,7 +353,7 @@ function ResumeAnalyzerInner() {
     [fetchResumes]
   );
 
-  /* ------ force re-login ------ */
+  /* force re-login */
   const forceReLogin = useCallback(() => {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
@@ -361,7 +361,7 @@ function ResumeAnalyzerInner() {
     window.location.href = "/login";
   }, []);
 
-  /* ------ dropzone ------ */
+  /* dropzone  */
   const onDrop = useCallback((acceptedFiles) => {
     const f = acceptedFiles?.[0];
     if (f) {
@@ -442,7 +442,7 @@ function ResumeAnalyzerInner() {
         </motion.div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* ---------- Upload card ---------- */}
+          {/*  Upload card  */}
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
@@ -574,7 +574,7 @@ function ResumeAnalyzerInner() {
             )}
           </motion.div>
 
-          {/* ---------- Results card ---------- */}
+          {/*  Results card  */}
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
@@ -652,7 +652,7 @@ function ResumeAnalyzerInner() {
           </motion.div>
         </div>
 
-        {/* ---------- Previous analyses ---------- */}
+        {/*  Previous analyses  */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
